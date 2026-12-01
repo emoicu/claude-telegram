@@ -31,6 +31,9 @@
  *   TELEGRAM_ROUTER_SELF_UPDATE 1: exit once a newer version of this plugin is installed, for a
  *                               supervisor loop that restarts the router from the newest copy
  *                               (service/supervisor.ts)
+ *   TELEGRAM_ROUTER_CHANGELOG   where to read Claude Code's changelog, sent to the chat after main
+ *                               restarts for a Claude Code update (default: the CHANGELOG.md of
+ *                               github.com/anthropics/claude-code; "off": do not send it)
  * These can also be set in the state dir's .env. Sessions get the TELEGRAM_* settings, and
  * TELEGRAM_COMMAND_HELPER defaults to builtin there.
  */
@@ -47,6 +50,7 @@ import { deliverDue, scheduleDir, scheduledSender } from './lib/schedule.ts'
 import { pollFileSlot } from './lib/polls.ts'
 import { isAlive } from './lib/proc.ts'
 import { isNewer } from './lib/version.ts'
+import { changelogMessage, releasesBetween } from './lib/changelog.ts'
 
 // ---- config ---------------------------------------------------------------
 
@@ -92,7 +96,7 @@ const START_FAILURES_TOLD = 3 // then stop trying to open a session's window and
 const MAX_SOCKET_LINE = 16 * 1024 * 1024 // a session's line longer than this is dropped
 // The two update timings can be shortened for tests.
 const UPDATE_CHECK_MS = Number(process.env.TELEGRAM_ROUTER_UPDATE_CHECK_MS) || 30_000 // how often to look for a newer plugin or Claude Code on disk
-const VERSION_RUN_MS = 10 * 60_000 // how often to run `claude --version` when its path does not tell
+const VERSION_RUN_MS = Number(process.env.TELEGRAM_ROUTER_VERSION_RUN_MS) || 10 * 60_000 // how often to run `claude --version` when its path does not tell
 const UPDATE_IDLE_MS = Number(process.env.TELEGRAM_ROUTER_UPDATE_IDLE_MS ?? 5 * 60_000) // restart an outdated session only after this much quiet
 // Claude Code records a conversation's system prompt (plugin instructions
 // included) once and replays it on --resume; off renders it fresh, so a
@@ -188,7 +192,7 @@ async function api(method: string, body: Record<string, unknown> = {}): Promise<
 }
 
 /** Fire-and-forget message to a slot's chat (its topic, or every allowlisted DM for main). */
-async function notify(slot: Slot, text: string, loud = false): Promise<number | undefined> {
+async function notify(slot: Slot, text: string, loud = false, extra: Record<string, unknown> = {}): Promise<number | undefined> {
   const chats = slot.chat ? [slot.chat] : loadAccess().allowFrom
   let id: number | undefined
   for (const chat_id of chats) {
@@ -198,6 +202,7 @@ async function notify(slot: Slot, text: string, loud = false): Promise<number | 
         text,
         ...(slot.thread ? { message_thread_id: slot.thread } : {}),
         disable_notification: !loud,
+        ...extra,
       })
       id ??= sent.message_id
     } catch (err) {
@@ -252,6 +257,8 @@ type Runtime = {
   status?: string
   version?: string // Claude Code version the session runs
   updateTo?: string // stopped to pick up this update (e.g. "Claude Code 2.1.330")
+  updateCode?: { from: string; to: string } // that update is of Claude Code, from this version to that
+  changelog?: { from: string; to: string } // once back, send what changed in Claude Code between these
   plugin?: string // plugin version its server.ts runs, from its hello
   can?: string[] // what its server.ts understands beyond updates, from its hello
   resumedConversation?: boolean // this process was started with --resume
@@ -783,6 +790,8 @@ async function onHello(sock: Socket<SockData>, name: string, plugin?: string, ca
     // The chat was told the session restarts for an update: say it is back.
     r.updateNotice = undefined
     await notify(slot, t(r.resumedConversation ? 'routerRestarted' : 'routerRestartedFresh', { plugin: r.plugin }), true)
+    if (r.changelog) void sendChangelog(slot, r.changelog.from, r.changelog.to)
+    r.changelog = undefined
   }
   if (slot.interrupted) await carryOn(slot, r, sock)
   if (r.startNotice) {
@@ -1245,8 +1254,10 @@ async function tick(): Promise<void> {
         if (r.updateTo && slot.pinned) {
           void notify(slot, t('routerUpdating', { version: r.updateTo }))
           r.updateNotice = true // say so once it is back
+          r.changelog = r.updateCode
         }
         r.updateTo = undefined
+        r.updateCode = undefined
       } else {
         r.quickExits = ran < QUICK_EXIT_MS ? r.quickExits + 1 : 0
         log(`${slot.name}: exited after ${Math.round(ran / 1000)}s (quick exits in a row: ${r.quickExits})`)
@@ -1347,6 +1358,32 @@ function installedVersion(): string | undefined {
 
 let lastUpdateCheck = Date.now()
 
+const CHANGELOG_URL = process.env.TELEGRAM_ROUTER_CHANGELOG || 'https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md'
+const CHANGELOG_PAGE = 'https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md'
+
+/** Tell the chat what changed in Claude Code from one version to another, from its changelog. */
+async function sendChangelog(slot: Slot, from: string, to: string): Promise<void> {
+  if (CHANGELOG_URL === 'off') return
+  let markdown: string
+  try {
+    const res = await fetch(CHANGELOG_URL, { signal: AbortSignal.timeout(15_000) })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    markdown = await res.text()
+  } catch (err) {
+    log(`changelog for Claude Code ${from} -> ${to} not sent: ${err}`)
+    return
+  }
+  const releases = releasesBetween(markdown, from, to)
+  if (!releases.length) {
+    log(`changelog has nothing for Claude Code ${from} -> ${to}`)
+    return
+  }
+  const { text, entities } = changelogMessage(releases, t('routerChangelog', { from, to }), count =>
+    t('routerChangelogMore', { count, url: CHANGELOG_PAGE }),
+  )
+  await notify(slot, text, false, { entities, link_preview_options: { is_disabled: true } })
+}
+
 /** Version of this plugin that is installed now (what new sessions load). */
 function installedPlugin(): string | undefined {
   if (!PLUGIN_ID) return undefined
@@ -1389,6 +1426,7 @@ function checkForUpdate(): void {
       undefined
     if (!update) continue
     r.updateTo = update
+    r.updateCode = update.startsWith('Claude') ? { from: r.version!, to: latest! } : undefined
     stop(slot, `${update} (was ${update.startsWith('Claude') ? r.version : r.plugin})`)
   }
   if (SELF_UPDATE && plugin && OWN_PLUGIN && plugin !== OWN_PLUGIN) {

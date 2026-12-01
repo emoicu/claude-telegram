@@ -11,11 +11,13 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from 'node:path'
 
 const args = process.argv.slice(2)
+const dir = process.env.CLAUDE_CONFIG_DIR!
+// fake-cc holds the Claude Code version that is installed (default 1.0.0).
+const installed = existsSync(join(dir, 'fake-cc')) ? readFileSync(join(dir, 'fake-cc'), 'utf8').trim() : '1.0.0'
 if (args.includes('--version')) {
-  console.log('1.0.0 (Claude Code)')
+  console.log(`${installed} (Claude Code)`)
   process.exit(0)
 }
-const dir = process.env.CLAUDE_CONFIG_DIR!
 const r = args.indexOf('--resume')
 const sessionId = r >= 0 ? args[r + 1]! : crypto.randomUUID()
 mkdirSync(join(dir, 'sessions'), { recursive: true })
@@ -32,7 +34,7 @@ const status = () => {
     return 'idle'
   }
 }
-const write = () => writeFileSync(join(dir, 'sessions', `${process.pid}.json`), JSON.stringify({ sessionId, status: status() }))
+const write = () => writeFileSync(join(dir, 'sessions', `${process.pid}.json`), JSON.stringify({ sessionId, status: status(), version: installed }))
 write()
 setInterval(write, 200)
 

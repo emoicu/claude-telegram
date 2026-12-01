@@ -236,6 +236,8 @@ export const zh: Messages = {
   routerRestartWaiting: '⏳ 等 Claude 说完这条就重启…',
   routerRestarted: '✅ 已重启，接回了原来的对话 · 插件 {plugin}',
   routerRestartedFresh: '✅ 已重启，这是一个新对话 · 插件 {plugin}',
+  routerChangelog: '📋 Claude Code {from} → {to} 更新了这些（官方更新日志，英文，点开展开）：',
+  routerChangelogMore: '…还有 {count} 条，完整日志：{url}',
   routerRestartNotRunning: '这个会话现在没在运行，你在这里发下一条消息时会自动启动。',
   routerRestartAlready: '🔄 已经在重启了。',
   routerRestartStale: '已经处理过了。',

@@ -259,6 +259,40 @@ describe.skipIf(!HAS_TMUX)('plugin updates', () => {
     await Bun.sleep(3000)
     expect(starts().length).toBe(3) // up to date now: not restarted again
   }, 40_000)
+
+  test('main restarts for a new Claude Code and sends what changed in it', async () => {
+    setStatus('idle')
+    const changelog = Bun.serve({
+      port: 0,
+      fetch: () =>
+        new Response('# Changelog\n\n## 1.0.2\n\n- Too new\n\n## 1.0.1\n\n- Added `a thing`\n- Fixed another\n\n## 1.0.0\n\n- Old\n'),
+    })
+    try {
+      await restartRouter(
+        {
+          TELEGRAM_ROUTER_UPDATE_CHECK_MS: '500',
+          TELEGRAM_ROUTER_UPDATE_IDLE_MS: '0',
+          TELEGRAM_ROUTER_VERSION_RUN_MS: '500',
+          TELEGRAM_ROUTER_CHANGELOG: changelog.url.href,
+        },
+        () => process.kill(starts()[0]!.pid, 'SIGKILL'),
+      )
+      await until('main to start again', () => starts()[1])
+      writeFileSync(join(claudeDir, 'fake-cc'), '1.0.1')
+      await tg.waitFor(said(/Claude Code 1\.0\.1 is installed\. Restarting this session/), 'updating notice', 15_000)
+      await tg.waitFor(said(/Restarted, same conversation resumed/), 'back notice', 15_000)
+      const sent = await tg.waitFor(said(/What changed in Claude Code/), 'changelog', 15_000)
+      const header = '📋 What changed in Claude Code 1.0.0 → 1.0.1:'
+      const body = '• Added a thing\n• Fixed another'
+      expect(sent.body.text).toBe(`${header}\n${body}`)
+      expect(sent.body.entities).toEqual([{ type: 'expandable_blockquote', offset: header.length + 1, length: body.length }])
+      await Bun.sleep(3000)
+      expect(starts().length).toBe(3) // up to date now: not restarted again
+      expect(tg.calls.filter(said(/What changed in Claude Code/)).length).toBe(1)
+    } finally {
+      changelog.stop(true)
+    }
+  }, 40_000)
 })
 
 describe.skipIf(!HAS_TMUX)('carrying on after an interrupted turn', () => {

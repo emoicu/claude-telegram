@@ -236,6 +236,8 @@ export const en = {
   routerRestartWaiting: '⏳ Restarting once Claude finishes this reply…',
   routerRestarted: '✅ Restarted, same conversation resumed · plugin {plugin}',
   routerRestartedFresh: '✅ Restarted with a new conversation · plugin {plugin}',
+  routerChangelog: '📋 What changed in Claude Code {from} → {to}:',
+  routerChangelogMore: '…and {count} more: {url}',
   routerRestartNotRunning: 'This session is not running. Your next message here starts it.',
   routerRestartAlready: '🔄 Already restarting.',
   routerRestartStale: 'Already handled.',

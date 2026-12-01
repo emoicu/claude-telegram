@@ -2,6 +2,12 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.8.0] - 2026-12-01
+
+### Added
+
+- After restarting main for a Claude Code update, the router also sends what changed: the new versions' entries from Claude Code's CHANGELOG.md, in a collapsed quote, cut with a link to the full changelog when too long. `TELEGRAM_ROUTER_CHANGELOG` sets where the changelog is read from, or `off` to not send it.
+
 ## [1.7.2] - 2026-11-20
 
 ### Changed

@@ -2,6 +2,12 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.9.0] - 2026-12-01
+
+### Changed
+
+- The changelog sent after a Claude Code update follows the bot's language: in a language other than English, the router hands the new versions' entries to the main session, which reads them and sends a translation (most relevant changes first). In English, or with a plugin too old to be asked, the entries are posted as they are.
+
 ## [1.8.0] - 2026-12-01
 
 ### Added

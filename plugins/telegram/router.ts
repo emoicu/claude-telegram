@@ -32,7 +32,8 @@
  *                               supervisor loop that restarts the router from the newest copy
  *                               (service/supervisor.ts)
  *   TELEGRAM_ROUTER_CHANGELOG   where to read Claude Code's changelog, sent to the chat after main
- *                               restarts for a Claude Code update (default: the CHANGELOG.md of
+ *                               restarts for a Claude Code update, translated by the session when
+ *                               the bot's language is not English (default: the CHANGELOG.md of
  *                               github.com/anthropics/claude-code; "off": do not send it)
  * These can also be set in the state dir's .env. Sessions get the TELEGRAM_* settings, and
  * TELEGRAM_COMMAND_HELPER defaults to builtin there.
@@ -790,7 +791,7 @@ async function onHello(sock: Socket<SockData>, name: string, plugin?: string, ca
     // The chat was told the session restarts for an update: say it is back.
     r.updateNotice = undefined
     await notify(slot, t(r.resumedConversation ? 'routerRestarted' : 'routerRestartedFresh', { plugin: r.plugin }), true)
-    if (r.changelog) void sendChangelog(slot, r.changelog.from, r.changelog.to)
+    if (r.changelog) void sendChangelog(slot, r, r.changelog.from, r.changelog.to)
     r.changelog = undefined
   }
   if (slot.interrupted) await carryOn(slot, r, sock)
@@ -1361,8 +1362,16 @@ let lastUpdateCheck = Date.now()
 const CHANGELOG_URL = process.env.TELEGRAM_ROUTER_CHANGELOG || 'https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md'
 const CHANGELOG_PAGE = 'https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md'
 
-/** Tell the chat what changed in Claude Code from one version to another, from its changelog. */
-async function sendChangelog(slot: Slot, from: string, to: string): Promise<void> {
+const LANGUAGE_NAMES: Record<ReturnType<typeof t.lang>, string> = { en: 'English', zh: 'Simplified Chinese' }
+const CHANGELOG_INLINE_MAX = 80_000 // a longer changelog is handed to the session as a link
+
+/**
+ * Tell the chat what changed in Claude Code from one version to another.
+ * In English the changelog entries are posted as they are; in any other
+ * language the session is asked to read them and send a translation (if its
+ * plugin cannot be asked, the English entries are posted instead).
+ */
+async function sendChangelog(slot: Slot, r: Runtime, from: string, to: string): Promise<void> {
   if (CHANGELOG_URL === 'off') return
   let markdown: string
   try {
@@ -1376,6 +1385,31 @@ async function sendChangelog(slot: Slot, from: string, to: string): Promise<void
   const releases = releasesBetween(markdown, from, to)
   if (!releases.length) {
     log(`changelog has nothing for Claude Code ${from} -> ${to}`)
+    return
+  }
+  const lang = t.lang()
+  const chat_id = slot.chat ?? slot.lastChat ?? loadAccess().allowFrom[0]
+  if (lang !== 'en' && r.sock && r.can?.includes('resume') && chat_id) {
+    const id = `changelog-${slot.name}-${to}`
+    const entries = releases.map(rel => `## ${rel.version}\n${rel.items.map(i => `- ${i}`).join('\n')}`).join('\n\n')
+    const source =
+      entries.length <= CHANGELOG_INLINE_MAX
+        ? `The entries, from ${CHANGELOG_PAGE}:\n\n${entries}`
+        : `The entries are too long to include here: read the sections for versions after ${from} up to ${to} at ${CHANGELOG_URL}.`
+    send(r.sock, {
+      resume: {
+        chat_id,
+        id,
+        text:
+          `[${id}] Message from the Telegram router, not from the user: Claude Code was updated from ${from} to ${to} and this session restarted. ` +
+          `Read the official changelog entries for the new version(s) below, then send the user a translation into ${LANGUAGE_NAMES[lang]} ` +
+          '(the language they set for this bot) with the reply tool, in this chat. Open with one line on what the update is about, then the changes most ' +
+          'likely to matter to them; group the rest (added, fixed, improved, changed). Entries only for plugin or mod developers may be condensed. Keep ' +
+          'version numbers, commands, settings and product names as they are, and add nothing the changelog does not say. Do nothing else.\n\n' +
+          source,
+      },
+    })
+    log(`${slot.name}: asked it to translate the changelog for Claude Code ${from} -> ${to}`)
     return
   }
   const { text, entities } = changelogMessage(releases, t('routerChangelog', { from, to }), count =>

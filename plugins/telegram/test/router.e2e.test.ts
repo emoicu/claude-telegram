@@ -260,7 +260,8 @@ describe.skipIf(!HAS_TMUX)('plugin updates', () => {
     expect(starts().length).toBe(3) // up to date now: not restarted again
   }, 40_000)
 
-  test('main restarts for a new Claude Code and sends what changed in it', async () => {
+  /** Update Claude Code from 1.0.0 to 1.0.1 under a router with these settings; run check once main is back. */
+  async function updateClaudeCode(extra: Record<string, string>, check: () => Promise<void>): Promise<void> {
     setStatus('idle')
     const changelog = Bun.serve({
       port: 0,
@@ -274,11 +275,23 @@ describe.skipIf(!HAS_TMUX)('plugin updates', () => {
           TELEGRAM_ROUTER_UPDATE_IDLE_MS: '0',
           TELEGRAM_ROUTER_VERSION_RUN_MS: '500',
           TELEGRAM_ROUTER_CHANGELOG: changelog.url.href,
+          ...extra,
         },
         () => process.kill(starts()[0]!.pid, 'SIGKILL'),
       )
       await until('main to start again', () => starts()[1])
       writeFileSync(join(claudeDir, 'fake-cc'), '1.0.1')
+      await until('a start for the update', () => starts()[2], 15_000)
+      await check()
+      await Bun.sleep(3000)
+      expect(starts().length).toBe(3) // up to date now: not restarted again
+    } finally {
+      changelog.stop(true)
+    }
+  }
+
+  test('main restarts for a new Claude Code and sends what changed in it', async () => {
+    await updateClaudeCode({}, async () => {
       await tg.waitFor(said(/Claude Code 1\.0\.1 is installed\. Restarting this session/), 'updating notice', 15_000)
       await tg.waitFor(said(/Restarted, same conversation resumed/), 'back notice', 15_000)
       const sent = await tg.waitFor(said(/What changed in Claude Code/), 'changelog', 15_000)
@@ -286,12 +299,27 @@ describe.skipIf(!HAS_TMUX)('plugin updates', () => {
       const body = '• Added a thing\n• Fixed another'
       expect(sent.body.text).toBe(`${header}\n${body}`)
       expect(sent.body.entities).toEqual([{ type: 'expandable_blockquote', offset: header.length + 1, length: body.length }])
-      await Bun.sleep(3000)
-      expect(starts().length).toBe(3) // up to date now: not restarted again
-      expect(tg.calls.filter(said(/What changed in Claude Code/)).length).toBe(1)
-    } finally {
-      changelog.stop(true)
-    }
+    })
+    expect(tg.calls.filter(said(/What changed in Claude Code/)).length).toBe(1)
+  }, 40_000)
+
+  test('in another language, the session is asked to translate the changelog', async () => {
+    const asked = () =>
+      (existsSync(join(claudeDir, 'received.log')) ? readFileSync(join(claudeDir, 'received.log'), 'utf8') : '')
+        .split('\n')
+        .filter(l => l.includes('"resume"'))
+    await updateClaudeCode({ TELEGRAM_LANG: 'zh' }, async () => {
+      await tg.waitFor(said(/已重启，接回了原来的对话/), 'back notice', 15_000)
+      const line = await until('the translation request', () => asked()[0], 15_000)
+      const { resume } = JSON.parse(line)
+      expect(resume.chat_id).toBe(String(OWNER))
+      expect(resume.text).toContain('Claude Code was updated from 1.0.0 to 1.0.1')
+      expect(resume.text).toContain('translation into Simplified Chinese')
+      expect(resume.text).toContain('## 1.0.1\n- Added a thing\n- Fixed another')
+      expect(resume.text).not.toContain('Too new')
+    })
+    expect(asked().length).toBe(1)
+    expect(tg.calls.some(said(/更新了这些/))).toBe(false) // not posted untranslated as well
   }, 40_000)
 })
 

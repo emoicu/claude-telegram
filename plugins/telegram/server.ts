@@ -247,6 +247,10 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
             items: { type: 'string' },
             description: 'Absolute file paths to attach. Images send as photos (inline preview); other types as documents. Max 50MB each.',
           },
+          caption: {
+            type: 'boolean',
+            description: "Send text as the caption of the one attached file, so picture and text arrive as one message (a channel post with its picture on top). Needs exactly one file and format 'text' or 'markdownv2'; Telegram allows up to 1024 characters of caption.",
+          },
           effect: {
             type: 'string',
             enum: ['🎉', '🔥', '👍', '❤️', 'none'],
@@ -724,9 +728,12 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // empty one, which used to fail the reply before the files went out).
         const hasText = !!rawText?.trim()
         if (!hasText && !files.length) throw new Error('reply needs text or files')
+        const asCaption = args.caption === true && hasText
+        if (asCaption && files.length !== 1) throw new Error('caption needs exactly one file')
+        if (asCaption && format === 'rich') throw new Error("caption does not support format 'rich': use 'markdownv2' or 'text'")
         const limit = Math.max(1, Math.min(access.textChunkLimit ?? MAX_CHUNK_LIMIT, MAX_CHUNK_LIMIT))
         const mode = access.chunkMode ?? 'length'
-        let chunks = hasText && format !== 'rich' ? chunk(text, limit, mode) : []
+        let chunks = hasText && format !== 'rich' && !asCaption ? chunk(text, limit, mode) : []
 
         // LOCAL PATCH: rich messages (Bot API 10.1) take GitHub-flavored
         // Markdown up to 32768 characters. If Telegram rejects one, the parts
@@ -777,9 +784,10 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // sendMessage call). Thread under reply_to if present.
         // LOCAL PATCH: two or more photos (or documents) go as one album of
         // up to 10; Telegram does not mix photos and documents in one.
-        const opts = reply_to != null && replyMode !== 'off'
-          ? { reply_parameters: { message_id: reply_to } }
-          : undefined
+        const opts = {
+          ...(reply_to != null && replyMode !== 'off' ? { reply_parameters: { message_id: reply_to } } : {}),
+          ...(asCaption ? { caption: text, ...(parseMode ? { parse_mode: parseMode } : {}) } : {}),
+        }
         const photos = files.filter(f => PHOTO_EXTS.has(extname(f).toLowerCase()))
         const docs = files.filter(f => !PHOTO_EXTS.has(extname(f).toLowerCase()))
         for (const [kind, group] of [['photo', photos], ['document', docs]] as const) {

@@ -2,6 +2,12 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.10.0] - 2026-12-02
+
+### Added
+
+- `reply` takes `caption: true` to send the text as the caption of its one attached file, so a picture and its text arrive as one message (the usual channel post: picture on top, text below). Works with format `text` or `markdownv2`; Telegram allows up to 1024 characters of caption.
+
 ## [1.9.0] - 2026-12-01
 
 ### Changed

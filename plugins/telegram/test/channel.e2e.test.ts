@@ -211,6 +211,25 @@ describe('tools', () => {
     await expect(ch.tool('reply', { chat_id: String(OWNER), text: '' })).rejects.toThrow(/text or files/)
   })
 
+  test('reply with caption sends the picture and its text as one message', async () => {
+    await boot(allowlist)
+    const dir = join(tmpdir(), `tg-caption-${Date.now()}`)
+    mkdirSync(dir, { recursive: true })
+    const pic = join(dir, 'cover.jpg')
+    const doc = join(dir, 'notes.txt')
+    writeFileSync(pic, 'x')
+    writeFileSync(doc, 'x')
+    const text = '*Title*\n\nBody text'
+    expect(await ch.tool('reply', { chat_id: String(OWNER), text, files: [pic], format: 'markdownv2', caption: true })).toMatch(/sent \(id/)
+    const [photo] = tg.sent('sendPhoto')
+    expect(photo?.body.caption).toBe(text)
+    expect(photo?.body.parse_mode).toBe('MarkdownV2')
+    expect(tg.sent(/^send(Message|RichMessage)$/)).toHaveLength(0)
+    await expect(ch.tool('reply', { chat_id: String(OWNER), text, files: [pic, doc], caption: true })).rejects.toThrow(/exactly one file/)
+    await expect(ch.tool('reply', { chat_id: String(OWNER), text, files: [pic], format: 'rich', caption: true })).rejects.toThrow(/rich/)
+    expect(tg.sent('sendPhoto')).toHaveLength(1)
+  })
+
   test('a rich reply that fails part way sends only the rest as plain text', async () => {
     await boot(allowlist)
     const a = 'a'.repeat(20_000)

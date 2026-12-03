@@ -2,6 +2,12 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.12.0] - 2026-12-03
+
+### Added
+
+- Replying to an earlier message brings its photo or file along, so Claude sees what "this" refers to. A photo in the replied-to message is downloaded when the reply arrives and passed as `reply_to_image_path`; a document, audio, video, voice note, video note or sticker is passed as `reply_to_attachment_kind`, `reply_to_attachment_file_id` and `reply_to_attachment_name`, for `download_attachment` to fetch when needed.
+
 ## [1.11.0] - 2026-12-03
 
 ### Added

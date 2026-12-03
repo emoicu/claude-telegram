@@ -28,7 +28,16 @@ export const MAX_CHARS = 50_000
 /** A message on its way to Claude: the channel notification's params. */
 export type BurstItem = { content: string; meta: Record<string, string> }
 
-const REPLY_KEYS = ['reply_to_message_id', 'reply_to_user', 'reply_to_text', 'reply_is_partial_quote']
+const REPLY_KEYS = [
+  'reply_to_message_id',
+  'reply_to_user',
+  'reply_to_text',
+  'reply_is_partial_quote',
+  'reply_to_image_path',
+  'reply_to_attachment_kind',
+  'reply_to_attachment_file_id',
+  'reply_to_attachment_name',
+]
 const ATTACHMENT_KEYS = ['attachment_kind', 'attachment_file_id', 'attachment_size', 'attachment_mime', 'attachment_name']
 
 /**

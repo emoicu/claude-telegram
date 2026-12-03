@@ -16,7 +16,7 @@ import {
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { Bot, GrammyError, InlineKeyboard, InputFile, type Context } from 'grammy'
-import type { ReactionTypeEmoji } from 'grammy/types'
+import type { Message, PhotoSize, ReactionTypeEmoji } from 'grammy/types'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, openSync, readSync, closeSync, fstatSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { execFile, execFileSync } from 'node:child_process'
@@ -203,7 +203,7 @@ const mcp = new Server(
     instructions: [
       'The sender reads Telegram, not this session. Anything you want them to see must go through the reply tool — your transcript output never reaches their chat.',
       '',
-      'Messages from Telegram arrive as <channel source="telegram" chat_id="..." message_id="..." user="..." ts="...">. If the tag has an image_path attribute, Read that file — it is a photo the sender attached. Messages a sender sends in quick succession arrive as one tag: their texts joined line by line, message_ids listing every message id, image_paths listing every photo and attachment_file_ids every file when there are several. If the tag has attachment_file_id, call download_attachment with that file_id to fetch the file, then Read the returned path. Reply with the reply tool — pass chat_id back. Use reply_to (set to a message_id) only when replying to an earlier message; the latest message doesn\'t need a quote-reply, omit reply_to for normal responses.',
+      'Messages from Telegram arrive as <channel source="telegram" chat_id="..." message_id="..." user="..." ts="...">. If the tag has an image_path attribute, Read that file — it is a photo the sender attached. Messages a sender sends in quick succession arrive as one tag: their texts joined line by line, message_ids listing every message id, image_paths listing every photo and attachment_file_ids every file when there are several. If the tag has attachment_file_id, call download_attachment with that file_id to fetch the file, then Read the returned path. A message that replies to an earlier one carries reply_to_message_id and the text of that message in reply_to_text; when the earlier message has a photo, reply_to_image_path is that photo, Read it; when it has a file, reply_to_attachment_file_id is that file, fetch it with download_attachment if you need it. Reply with the reply tool — pass chat_id back. Use reply_to (set to a message_id) only when replying to an earlier message; the latest message doesn\'t need a quote-reply, omit reply_to for normal responses.',
       '',
       'reply accepts file paths (files: ["/abs/path.png"]) for attachments. Use react to add emoji reactions, and edit_message for interim progress updates. Edits don\'t trigger push notifications — when a long task completes, send a new reply so the user\'s device pings.',
       '',
@@ -1510,30 +1510,33 @@ bot.on('message:photo', async ctx => {
   const caption = ctx.message.caption ?? '(photo)'
   // Defer download until after the gate approves — any user can send photos,
   // and we don't want to burn API quota or fill the inbox for dropped messages.
-  await handleInbound(ctx, caption, async () => {
-    // Largest size is last in the array.
-    const photos = ctx.message.photo
-    const best = photos[photos.length - 1]
-    try {
-      const file = await ctx.api.getFile(best.file_id)
-      if (!file.file_path) return undefined
-      const url = `${API_ROOT}/file/bot${TOKEN}/${file.file_path}`
-      const res = await fetch(url, { signal: AbortSignal.timeout(120_000) })
-      if (!res.ok) {
-        log.warn(`photo download failed: HTTP ${res.status}`)
-        return undefined
-      }
-      const buf = Buffer.from(await res.arrayBuffer())
-      const path = inboxPath(file.file_path, best.file_unique_id, 'jpg')
-      mkdirSync(INBOX_DIR, { recursive: true })
-      writeFileSync(path, buf)
-      return path
-    } catch (err) {
-      log.warn('photo download failed', err)
+  await handleInbound(ctx, caption, () => downloadPhoto(ctx.message.photo))
+})
+
+/** Saves the largest size of a photo in the inbox; undefined when that fails. */
+async function downloadPhoto(photos: PhotoSize[]): Promise<string | undefined> {
+  // Largest size is last in the array.
+  const best = photos[photos.length - 1]
+  if (!best) return undefined
+  try {
+    const file = await bot.api.getFile(best.file_id)
+    if (!file.file_path) return undefined
+    const url = `${API_ROOT}/file/bot${TOKEN}/${file.file_path}`
+    const res = await fetch(url, { signal: AbortSignal.timeout(120_000) })
+    if (!res.ok) {
+      log.warn(`photo download failed: HTTP ${res.status}`)
       return undefined
     }
-  })
-})
+    const buf = Buffer.from(await res.arrayBuffer())
+    const path = inboxPath(file.file_path, best.file_unique_id, 'jpg')
+    mkdirSync(INBOX_DIR, { recursive: true })
+    writeFileSync(path, buf)
+    return path
+  } catch (err) {
+    log.warn('photo download failed', err)
+    return undefined
+  }
+}
 
 bot.on('message:document', async ctx => {
   const doc = ctx.message.document
@@ -1609,6 +1612,19 @@ type AttachmentMeta = {
   size?: number
   mime?: string
   name?: string
+}
+
+/** The file in a replied-to message other than a photo, if it has one. */
+function repliedFile(msg: Message): AttachmentMeta | undefined {
+  const named = (kind: string, f: { file_id: string; file_name?: string }) =>
+    ({ kind, file_id: f.file_id, ...(safeName(f.file_name) ? { name: safeName(f.file_name) } : {}) })
+  if (msg.document) return named('document', msg.document)
+  if (msg.audio) return named('audio', msg.audio)
+  if (msg.video) return named('video', msg.video)
+  if (msg.voice) return { kind: 'voice', file_id: msg.voice.file_id }
+  if (msg.video_note) return { kind: 'video_note', file_id: msg.video_note.file_id }
+  if (msg.sticker) return { kind: 'sticker', file_id: msg.sticker.file_id }
+  return undefined
 }
 
 // Filenames and titles are uploader-controlled. They land inside the <channel>
@@ -1696,15 +1712,21 @@ async function handleInbound(
   const replyFrom = replyMsg?.from
     ? safeName(replyMsg.from.username ?? String(replyMsg.from.id))
     : undefined
+  // LOCAL PATCH: the photo or file in the replied-to message comes along, so
+  // Claude sees what "this" refers to. The photo is fetched only now, when
+  // someone replies to it.
+  const replyPhotos = replyMsg?.photo
+  const replyFile = replyMsg && !replyPhotos ? repliedFile(replyMsg) : undefined
 
   // LOCAL PATCH: messages a sender sends in quick succession reach Claude as
   // one (lib/burst.ts). Each sender's messages go through one lane, so a
   // photo still downloading is not overtaken by the text sent after it.
   const burstKey = `${chat_id}:${ctx.message?.message_thread_id ?? ''}:${from.id}`
   const burstKind = downloadImage || attachment?.kind === 'document' ? 'file' : attachment ? 'other' : 'text'
-  if (downloadImage) bursts.hold(burstKey, chat_id)
+  if (downloadImage || replyPhotos) bursts.hold(burstKey, chat_id)
   bursts.inOrder(burstKey, async () => {
     const imagePath = downloadImage ? await downloadImage() : undefined
+    const replyImagePath = replyPhotos ? await downloadPhoto(replyPhotos) : undefined
     // image_path goes in meta only — an in-content "[image attached — read: PATH]"
     // annotation is forgeable by any allowlisted sender typing that string.
     const item: BurstItem = {
@@ -1721,6 +1743,12 @@ async function handleInbound(
           ...(replyFrom ? { reply_to_user: replyFrom } : {}),
           ...(replyText ? { reply_to_text: replyText } : {}),
           ...(replyQuote ? { reply_is_partial_quote: 'true' } : {}),
+          ...(replyImagePath ? { reply_to_image_path: replyImagePath } : {}),
+          ...(replyFile ? {
+            reply_to_attachment_kind: replyFile.kind,
+            reply_to_attachment_file_id: replyFile.file_id,
+            ...(replyFile.name ? { reply_to_attachment_name: replyFile.name } : {}),
+          } : {}),
         } : {}),
         ...(attachment ? {
           attachment_kind: attachment.kind,

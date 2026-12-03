@@ -99,6 +99,45 @@ describe('photos', () => {
     expect(basename(n.meta.image_path)).toMatch(/^\d+-Ab\.jpg$/)
     expect(readFileSync(n.meta.image_path, 'utf8')).toBe('JPEGDATA')
   })
+
+  const earlier = (extra: Record<string, unknown>) => ({
+    reply_to_message: {
+      message_id: 5,
+      date: 0,
+      chat: { id: OWNER, type: 'private' },
+      from: { id: OWNER, is_bot: false, first_name: 'O' },
+      ...extra,
+    },
+  })
+
+  test('a reply to a photo brings that photo along', async () => {
+    await boot(allowlist)
+    tg.serveFile('rp1', { file_path: 'photos/r.jpg', file_unique_id: 'R1', content: 'OLDPHOTO' })
+    const sizes = [
+      { file_id: 'rp0', file_unique_id: 'R0', width: 1, height: 1 },
+      { file_id: 'rp1', file_unique_id: 'R1', width: 10, height: 10 },
+    ]
+    tg.dm(OWNER, 'is this fixed?', earlier({ photo: sizes }))
+    const n = await ch.waitNotification('notifications/claude/channel', p => p.content === 'is this fixed?')
+    expect(n.meta.reply_to_message_id).toBe('5')
+    expect(n.meta.image_path).toBeUndefined()
+    expect(dirname(n.meta.reply_to_image_path)).toBe(join(ch.stateDir, 'inbox'))
+    expect(readFileSync(n.meta.reply_to_image_path, 'utf8')).toBe('OLDPHOTO')
+    expect(tg.sent('getFile').map(c => c.body.file_id)).toEqual(['rp1'])
+  })
+
+  test('a reply to a document names that file without fetching it', async () => {
+    await boot(allowlist)
+    const document = { file_id: 'doc9', file_unique_id: 'D9', file_name: 'report.pdf' }
+    tg.dm(OWNER, 'summarise this', earlier({ document, caption: 'Q3' }))
+    const n = await ch.waitNotification('notifications/claude/channel', p => p.content === 'summarise this')
+    expect(n.meta.reply_to_text).toBe('Q3')
+    expect(n.meta.reply_to_attachment_kind).toBe('document')
+    expect(n.meta.reply_to_attachment_file_id).toBe('doc9')
+    expect(n.meta.reply_to_attachment_name).toBe('report.pdf')
+    expect(n.meta.reply_to_image_path).toBeUndefined()
+    expect(tg.sent('getFile')).toEqual([])
+  })
 })
 
 describe('bursts', () => {

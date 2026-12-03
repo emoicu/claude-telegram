@@ -73,7 +73,7 @@ describe('mergeBurst', () => {
   test('photos, files and the first reply context', () => {
     const m = mergeBurst([
       item(1, '(photo)', { image_path: '/a.jpg' }),
-      item(2, 'see', { reply_to_message_id: '9', reply_to_text: 'old' }),
+      item(2, 'see', { reply_to_message_id: '9', reply_to_text: 'old', reply_to_image_path: '/old.jpg' }),
       item(3, '(photo)', { image_path: '/b.jpg' }),
       item(4, '(document: x,y.txt)', { attachment_kind: 'document', attachment_file_id: 'F1', attachment_name: 'x,y.txt' }),
       item(5, '(document: z)', { attachment_kind: 'document', attachment_file_id: 'F2' }),
@@ -82,6 +82,7 @@ describe('mergeBurst', () => {
     expect(m.meta.image_paths).toBe('/a.jpg,/b.jpg')
     expect(m.meta.reply_to_message_id).toBe('9')
     expect(m.meta.reply_to_text).toBe('old')
+    expect(m.meta.reply_to_image_path).toBe('/old.jpg')
     expect(m.meta.attachment_file_id).toBe('F1')
     expect(m.meta.attachment_name).toBe('x,y.txt')
     expect(m.meta.attachment_file_ids).toBe('F1,F2')

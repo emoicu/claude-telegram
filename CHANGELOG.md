@@ -2,6 +2,12 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.13.2] - 2026-12-03
+
+### Changed
+
+- grammy 1.46 → 1.48 (Bot API 10.5). Development tools: Biome 2.6.9, @types/bun 1.4.5 and TypeScript 7. The bot's username is optional in the new Bot API types; an unknown one is treated as empty, as before the first getMe.
+
 ## [1.13.1] - 2026-12-03
 
 ### Fixed

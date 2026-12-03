@@ -2400,7 +2400,7 @@ if (channelMode.poll && !routed) void (async () => {
         allowed_updates: ['message', 'edited_message', 'callback_query', 'message_reaction', 'stopped_message_generation', 'poll_answer'] as any,
         onStart: info => {
           attempt = 0
-          botUsername = info.username
+          botUsername = info.username ?? ''
           log.info(`polling as @${info.username}`)
           registerCommands()
         },
@@ -2495,7 +2495,7 @@ if (routed) void (async () => {
       await new Promise(r => setTimeout(r, 5000))
     }
   }
-  botUsername = bot.botInfo.username
+  botUsername = bot.botInfo.username ?? ''
   registerCommands()
   connectRouter()
 })()

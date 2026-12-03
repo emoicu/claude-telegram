@@ -33,6 +33,8 @@ import {
 } from './lib/schedule.ts'
 import { channelMarker, inStartupWindow } from './lib/delivery.ts'
 import { type BurstItem, burstGap, createBurster, TEXT_GAP_MS } from './lib/burst.ts'
+import { describeMessage } from './lib/inbound-text.ts'
+import { FILE_REPLY_CHARS, fileReply, sendsAsFile } from './lib/long-reply.ts'
 import { envDuration, Holds } from './lib/holds.ts'
 import { addPoll, describeAnswer, MAX_POLL_OPTIONS, type PollRecord } from './lib/polls.ts'
 import { bare, DEFAULT_LABELS, mergeShortcuts, PAUSE_REACTION, QUICK_FIRST, type Shortcut } from './lib/shortcuts.ts'
@@ -203,7 +205,7 @@ const mcp = new Server(
     instructions: [
       'The sender reads Telegram, not this session. Anything you want them to see must go through the reply tool — your transcript output never reaches their chat.',
       '',
-      'Messages from Telegram arrive as <channel source="telegram" chat_id="..." message_id="..." user="..." ts="...">. If the tag has an image_path attribute, Read that file — it is a photo the sender attached. Messages a sender sends in quick succession arrive as one tag: their texts joined line by line, message_ids listing every message id, image_paths listing every photo and attachment_file_ids every file when there are several. If the tag has attachment_file_id, call download_attachment with that file_id to fetch the file, then Read the returned path. A message that replies to an earlier one carries reply_to_message_id and the text of that message in reply_to_text; when the earlier message has a photo, reply_to_image_path is that photo, Read it; when it has a file, reply_to_attachment_file_id is that file, fetch it with download_attachment if you need it. Reply with the reply tool — pass chat_id back. Use reply_to (set to a message_id) only when replying to an earlier message; the latest message doesn\'t need a quote-reply, omit reply_to for normal responses.',
+      'Messages from Telegram arrive as <channel source="telegram" chat_id="..." message_id="..." user="..." ts="...">. If the tag has an image_path attribute, Read that file — it is a photo the sender attached. image_download_failed (or reply_to_image_download_failed for the replied-to message) means the sender sent a photo that could not be downloaded: tell them so instead of guessing what it shows. Messages a sender sends in quick succession arrive as one tag: their texts joined line by line, message_ids listing every message id, image_paths listing every photo and attachment_file_ids every file when there are several. If the tag has attachment_file_id, call download_attachment with that file_id to fetch the file, then Read the returned path. A message that replies to an earlier one carries reply_to_message_id and the text of that message in reply_to_text; when the earlier message has a photo, reply_to_image_path is that photo, Read it; when it has a file, reply_to_attachment_file_id is that file, fetch it with download_attachment if you need it. Reply with the reply tool — pass chat_id back. Use reply_to (set to a message_id) only when replying to an earlier message; the latest message doesn\'t need a quote-reply, omit reply_to for normal responses.',
       '',
       'reply accepts file paths (files: ["/abs/path.png"]) for attachments. Use react to add emoji reactions, and edit_message for interim progress updates. Edits don\'t trigger push notifications — when a long task completes, send a new reply so the user\'s device pings.',
       '',
@@ -252,6 +254,18 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
             type: 'boolean',
             description: "Send text as the caption of the one attached file, so picture and text arrive as one message (a channel post with its picture on top). Needs exactly one file and format 'text' or 'markdownv2'; Telegram allows up to 1024 characters of caption.",
           },
+          silent: {
+            type: 'boolean',
+            description: 'Send without sound or vibration on the user\'s device (a notification still shows). Use for messages that need no attention now: interim notes, a routine report with nothing wrong. Leave out for answers and for anything the user should see now.',
+          },
+          link_preview: {
+            type: 'boolean',
+            description: 'false turns off the link preview card under a text or markdownv2 message. Turn it off when the message lists several links, links with nothing to preview (commits, logs, IP addresses), or private links (subscription URLs, links with tokens, one-time links): Telegram fetches a link to build its preview. Default: shown.',
+          },
+          as_file: {
+            type: 'boolean',
+            description: 'Send the text as a Markdown (.md) file, its first paragraph as the caption, instead of as messages. Text and markdownv2 replies longer than TELEGRAM_FILE_REPLY_CHARS (default 12000), and rich replies longer than one rich message (32768), go as a file anyway.',
+          },
           effect: {
             type: 'string',
             enum: ['🎉', '🔥', '👍', '❤️', 'none'],
@@ -299,6 +313,10 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           chat_id: { type: 'string' },
           message_id: { type: 'string' },
           text: { type: 'string' },
+          link_preview: {
+            type: 'boolean',
+            description: 'false turns off the link preview card (text and markdownv2). Default: shown.',
+          },
           format: {
             type: 'string',
             enum: ['text', 'markdownv2', 'rich'],
@@ -383,6 +401,13 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
 }))
 
 const RICH_LIMIT = 32768
+// LOCAL PATCH: text and markdownv2 replies longer than this many characters,
+// and rich ones longer than one rich message, go as a .md file
+// (lib/long-reply.ts); 0 never sends one unless asked to.
+const FILE_REPLY_LIMIT = (() => {
+  const n = Number(process.env.TELEGRAM_FILE_REPLY_CHARS ?? FILE_REPLY_CHARS)
+  return Number.isFinite(n) && n >= 0 ? n : FILE_REPLY_CHARS
+})()
 
 const STEP_ALIASES: Record<string, Step['state']> = { pending: 'todo', in_progress: 'doing', completed: 'done', cancelled: 'skipped' }
 function stepState(v: unknown): Step['state'] {
@@ -651,12 +676,13 @@ function richMarkdown(md: string): string {
 }
 
 /** Send a Bot API 10.1 rich message written in GitHub-flavored Markdown. */
-async function sendRich(chat_id: string, markdown: string, replyTo?: number, effect?: string): Promise<{ message_id: number }> {
+async function sendRich(chat_id: string, markdown: string, replyTo?: number, effect?: string, silent = false): Promise<{ message_id: number }> {
   const send = (fx?: string) =>
     (bot.api.raw as any).sendRichMessage({
       chat_id,
       rich_message: { markdown: richMarkdown(markdown) },
       ...(replyTo != null ? { reply_parameters: { message_id: replyTo } } : {}),
+      ...(silent ? { disable_notification: true } : {}),
       ...(fx ? { message_effect_id: fx } : {}),
     })
   // An effect is decoration: never lose the message over it.
@@ -734,19 +760,39 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         if (asCaption && format === 'rich') throw new Error("caption does not support format 'rich': use 'markdownv2' or 'text'")
         const limit = Math.max(1, Math.min(access.textChunkLimit ?? MAX_CHUNK_LIMIT, MAX_CHUNK_LIMIT))
         const mode = access.chunkMode ?? 'length'
-        let chunks = hasText && format !== 'rich' && !asCaption ? chunk(text, limit, mode) : []
+        // LOCAL PATCH: silent sends without a sound; link_preview: false hides
+        // the preview card (Telegram fetches a link to build it).
+        const silent = args.silent === true
+        const quiet = silent ? { disable_notification: true } : {}
+        const preview = args.link_preview === false ? { link_preview_options: { is_disabled: true } } : {}
+        // LOCAL PATCH: a very long reply goes as a Markdown file
+        // (lib/long-reply.ts) rather than as a wall of messages.
+        if (args.as_file === true && asCaption) throw new Error('as_file and caption cannot be combined')
+        const asFile = hasText && !asCaption &&
+          sendsAsFile({ length: rawText.length, format, asked: args.as_file === true, limit: FILE_REPLY_LIMIT, richLimit: RICH_LIMIT })
+        if (asFile) {
+          const { body, name, caption } = fileReply(expandTimes(rawText, 'text'), format)
+          const shouldReplyTo = reply_to != null && replyMode !== 'off'
+          const sent = await bot.api.sendDocument(chat_id, new InputFile(Buffer.from(body), name), {
+            ...(caption ? { caption } : {}),
+            ...(shouldReplyTo ? { reply_parameters: { message_id: reply_to } } : {}),
+            ...quiet,
+          })
+          sentIds.push(sent.message_id)
+        }
+        let chunks = hasText && format !== 'rich' && !asCaption && !asFile ? chunk(text, limit, mode) : []
 
         // LOCAL PATCH: rich messages (Bot API 10.1) take GitHub-flavored
         // Markdown up to 32768 characters. If Telegram rejects one, the parts
         // not sent yet go as plain text chunks below rather than being lost
         // (the parts already sent are not repeated).
-        if (format === 'rich' && hasText) {
+        if (format === 'rich' && hasText && !asFile) {
           const parts = chunk(rawText, RICH_LIMIT, 'newline')
           let i = 0
           try {
             for (; i < parts.length; i++) {
               const shouldReplyTo = reply_to != null && replyMode !== 'off' && (replyMode === 'all' || i === 0)
-              const sent = await sendRich(chat_id, expandTimes(parts[i]!, 'rich'), shouldReplyTo ? reply_to : undefined, i === 0 ? takeEffect() : undefined)
+              const sent = await sendRich(chat_id, expandTimes(parts[i]!, 'rich'), shouldReplyTo ? reply_to : undefined, i === 0 ? takeEffect() : undefined, silent)
               sentIds.push(sent.message_id)
             }
           } catch (err) {
@@ -767,6 +813,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
             const opts = {
               ...(shouldReplyTo ? { reply_parameters: { message_id: reply_to } } : {}),
               ...(parseMode ? { parse_mode: parseMode } : {}),
+              ...quiet,
+              ...preview,
             }
             const fx = i === 0 ? takeEffect() : undefined
             const sent = fx
@@ -788,6 +836,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         const opts = {
           ...(reply_to != null && replyMode !== 'off' ? { reply_parameters: { message_id: reply_to } } : {}),
           ...(asCaption ? { caption: text, ...(parseMode ? { parse_mode: parseMode } : {}) } : {}),
+          ...quiet,
         }
         const photos = files.filter(f => PHOTO_EXTS.has(extname(f).toLowerCase()))
         const docs = files.filter(f => !PHOTO_EXTS.has(extname(f).toLowerCase()))
@@ -809,10 +858,11 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           }
         }
 
-        const result =
+        const sentText =
           sentIds.length === 1
             ? `sent (id: ${sentIds[0]})`
             : `sent ${sentIds.length} parts (ids: ${sentIds.join(', ')})`
+        const result = asFile ? `${sentText}; the text went as a .md file (${rawText.length} characters)` : sentText
         noteStatusReply(chat_id)
         if (REACTION_STATUS) settleWaiting(chat_id)
         if (sentIds.length) {
@@ -832,10 +882,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         const file_id = args.file_id as string
         const file = await bot.api.getFile(file_id)
         if (!file.file_path) throw new Error('Telegram returned no file_path — file may have expired')
-        const url = `${API_ROOT}/file/bot${TOKEN}/${file.file_path}`
-        const res = await fetch(url, { signal: AbortSignal.timeout(120_000) })
-        if (!res.ok) throw new Error(`download failed: HTTP ${res.status}`)
-        const buf = Buffer.from(await res.arrayBuffer())
+        const buf = await fetchFile(file.file_path)
         const path = inboxPath(file.file_path, file.file_unique_id, 'bin')
         mkdirSync(INBOX_DIR, { recursive: true })
         writeFileSync(path, buf)
@@ -858,7 +905,10 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           args.chat_id as string,
           Number(args.message_id),
           expandTimes(args.text as string, editParseMode ? 'markdownv2' : 'text'),
-          ...(editParseMode ? [{ parse_mode: editParseMode }] : []),
+          {
+            ...(editParseMode ? { parse_mode: editParseMode } : {}),
+            ...(args.link_preview === false ? { link_preview_options: { is_disabled: true } } : {}),
+          },
         )
         const id = typeof edited === 'object' ? edited.message_id : args.message_id
         return { content: [{ type: 'text', text: `edited (id: ${id})` }] }
@@ -1513,6 +1563,36 @@ bot.on('message:photo', async ctx => {
   await handleInbound(ctx, caption, () => downloadPhoto(ctx.message.photo))
 })
 
+// LOCAL PATCH: a file download that fails at Telegram's end (a dropped
+// connection, a 5xx or a 429) is tried again after each of these waits in ms,
+// as Hermes does. A 4xx other than 429 (the file is gone) is not retried.
+const DOWNLOAD_RETRY_MS = (process.env.TELEGRAM_DOWNLOAD_RETRY_MS ?? '2000,5000')
+  .split(',')
+  .filter(s => s.trim() !== '')
+  .map(Number)
+  .filter(n => Number.isFinite(n) && n >= 0)
+
+/** The bytes of a file Telegram serves at `filePath`; throws once the retries are spent. */
+async function fetchFile(filePath: string): Promise<Buffer> {
+  const url = `${API_ROOT}/file/bot${TOKEN}/${filePath}`
+  for (let attempt = 0; ; attempt++) {
+    let failure: Error
+    let retryable = true
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(120_000) })
+      if (res.ok) return Buffer.from(await res.arrayBuffer())
+      failure = new Error(`download failed: HTTP ${res.status}`)
+      retryable = res.status >= 500 || res.status === 429
+    } catch (err) {
+      failure = err instanceof Error ? err : new Error(String(err))
+    }
+    const delay = DOWNLOAD_RETRY_MS[attempt]
+    if (!retryable || delay === undefined) throw failure
+    log.warn(`${failure.message}, trying again in ${delay} ms`)
+    await new Promise(r => setTimeout(r, delay))
+  }
+}
+
 /** Saves the largest size of a photo in the inbox; undefined when that fails. */
 async function downloadPhoto(photos: PhotoSize[]): Promise<string | undefined> {
   // Largest size is last in the array.
@@ -1521,13 +1601,7 @@ async function downloadPhoto(photos: PhotoSize[]): Promise<string | undefined> {
   try {
     const file = await bot.api.getFile(best.file_id)
     if (!file.file_path) return undefined
-    const url = `${API_ROOT}/file/bot${TOKEN}/${file.file_path}`
-    const res = await fetch(url, { signal: AbortSignal.timeout(120_000) })
-    if (!res.ok) {
-      log.warn(`photo download failed: HTTP ${res.status}`)
-      return undefined
-    }
-    const buf = Buffer.from(await res.arrayBuffer())
+    const buf = await fetchFile(file.file_path)
     const path = inboxPath(file.file_path, best.file_unique_id, 'jpg')
     mkdirSync(INBOX_DIR, { recursive: true })
     writeFileSync(path, buf)
@@ -1604,6 +1678,16 @@ bot.on('message:sticker', async ctx => {
     file_id: sticker.file_id,
     size: sticker.file_size,
   })
+})
+
+// LOCAL PATCH: every other kind of message (a location, a contact, a dice
+// roll, a poll, a rich formatted message, ...) reaches Claude as text instead
+// of being dropped (lib/inbound-text.ts). Service messages are left alone.
+// Registered after the handlers above, so it sees only what they did not take.
+bot.on('message', async ctx => {
+  const text = describeMessage(ctx.message)
+  if (text === undefined) return
+  await handleInbound(ctx, text, undefined)
 })
 
 type AttachmentMeta = {
@@ -1738,12 +1822,16 @@ async function handleInbound(
         user_id: String(from.id),
         ts: new Date((ctx.message?.date ?? 0) * 1000).toISOString(),
         ...(imagePath ? { image_path: imagePath } : {}),
+        // LOCAL PATCH: say so when a photo could not be fetched, so Claude
+        // does not answer from the caption alone as if there were none.
+        ...(downloadImage && !imagePath ? { image_download_failed: 'true' } : {}),
         ...(replyMsg ? {
           reply_to_message_id: String(replyMsg.message_id),
           ...(replyFrom ? { reply_to_user: replyFrom } : {}),
           ...(replyText ? { reply_to_text: replyText } : {}),
           ...(replyQuote ? { reply_is_partial_quote: 'true' } : {}),
           ...(replyImagePath ? { reply_to_image_path: replyImagePath } : {}),
+          ...(replyPhotos && !replyImagePath ? { reply_to_image_download_failed: 'true' } : {}),
           ...(replyFile ? {
             reply_to_attachment_kind: replyFile.kind,
             reply_to_attachment_file_id: replyFile.file_id,
@@ -1760,7 +1848,7 @@ async function handleInbound(
       },
     }
     const gap = burstGap({ kind: burstKind, text, textGapMs: BURST_MS, afterFragment: bursts.afterFragment(burstKey) })
-    bursts.add(burstKey, chat_id, item, gap)
+    bursts.add(burstKey, chat_id, item, gap, { joinWaiting: burstKind === 'other' })
   })
 }
 

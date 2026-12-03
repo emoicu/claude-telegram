@@ -70,6 +70,12 @@ describe('mergeBurst', () => {
     expect(mergeBurst([item(1, long), item(2, 'y')]).content).toBe(`${long}y`)
   })
 
+  test('a photo that could not be downloaded is reported for the batch', () => {
+    const m = mergeBurst([item(1, '(photo)', { image_download_failed: 'true' }), item(2, 'what is it')])
+    expect(m.meta.image_download_failed).toBe('true')
+    expect(mergeBurst([item(1, 'a'), item(2, 'b')]).meta.image_download_failed).toBeUndefined()
+  })
+
   test('photos, files and the first reply context', () => {
     const m = mergeBurst([
       item(1, '(photo)', { image_path: '/a.jpg' }),
@@ -155,6 +161,23 @@ describe('createBurster', () => {
     expect(out.map(o => o.content)).toEqual(['a'])
     run(300)
     expect(out.map(o => o.content)).toEqual(['a', 'b'])
+  })
+
+  test('joinWaiting sends a message at once with the batch before it', () => {
+    const { b, out } = fake()
+    b.add('k', '1', item(1, 'about this'), 300)
+    b.add('k', '1', item(2, '(voice message)'), undefined, { joinWaiting: true })
+    expect(out.map(o => o.content)).toEqual(['about this\n(voice message)'])
+    expect(b.size()).toBe(0)
+    b.add('k', '1', item(3, '(voice message)'), undefined, { joinWaiting: true })
+    expect(out.map(o => o.content)).toEqual(['about this\n(voice message)', '(voice message)'])
+  })
+
+  test('joinWaiting does not join a batch replying to another message', () => {
+    const { b, out } = fake()
+    b.add('k', '1', item(1, 'a', { reply_to_message_id: '7' }), 300)
+    b.add('k', '1', item(2, '(video)', { reply_to_message_id: '8' }), undefined, { joinWaiting: true })
+    expect(out.map(o => o.content)).toEqual(['a', '(video)'])
   })
 
   test('hold keeps the batch waiting for a message being prepared', () => {

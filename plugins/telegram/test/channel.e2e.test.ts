@@ -86,8 +86,33 @@ describe('photos', () => {
     photo('ph1', 'U1')
     const n = await ch.waitNotification('notifications/claude/channel', p => p.content === 'look')
     expect(n.meta.image_path).toBeUndefined()
+    expect(n.meta.image_download_failed).toBe('true')
+    // A 404 is not worth trying again.
+    expect(tg.sent('download')).toHaveLength(1)
     const inbox = join(ch.stateDir, 'inbox')
     expect(existsSync(inbox) ? readdirSync(inbox) : []).toEqual([])
+  })
+
+  test('a photo download that fails at Telegram is tried again', async () => {
+    await boot(allowlist, { TELEGRAM_DOWNLOAD_RETRY_MS: '50,50' })
+    tg.serveFile('ph3', { file_path: 'photos/t.jpg', file_unique_id: 'T3', content: 'JPEGDATA' })
+    tg.failDownloads('photos/t.jpg', 2)
+    photo('ph3', 'T3')
+    const n = await ch.waitNotification('notifications/claude/channel', p => p.content === 'look')
+    expect(readFileSync(n.meta.image_path, 'utf8')).toBe('JPEGDATA')
+    expect(n.meta.image_download_failed).toBeUndefined()
+    expect(tg.sent('download')).toHaveLength(3)
+  })
+
+  test('a photo that keeps failing is reported as not downloaded', async () => {
+    await boot(allowlist, { TELEGRAM_DOWNLOAD_RETRY_MS: '50' })
+    tg.serveFile('ph4', { file_path: 'photos/u.jpg', file_unique_id: 'T4', content: 'JPEGDATA' })
+    tg.failDownloads('photos/u.jpg', 5)
+    photo('ph4', 'T4')
+    const n = await ch.waitNotification('notifications/claude/channel', p => p.content === 'look')
+    expect(n.meta.image_path).toBeUndefined()
+    expect(n.meta.image_download_failed).toBe('true')
+    expect(tg.sent('download')).toHaveLength(2)
   })
 
   test('a photo is saved in the inbox under a safe name', async () => {
@@ -140,6 +165,19 @@ describe('photos', () => {
   })
 })
 
+describe('other kinds of message', () => {
+  test('a location, a contact and a rich message arrive as text; a service message does not', async () => {
+    await boot(allowlist, { TELEGRAM_BURST_MS: '0' })
+    tg.dm(OWNER, '', { text: undefined, location: { latitude: 22.5, longitude: 114.05 } })
+    tg.dm(OWNER, '', { text: undefined, contact: { first_name: 'Ann', phone_number: '+100' } })
+    tg.dm(OWNER, '', { text: undefined, pinned_message: { message_id: 1, date: 0, chat: { id: OWNER, type: 'private' } } })
+    tg.dm(OWNER, '', { text: undefined, rich_message: { blocks: [{ type: 'paragraph', text: ['see ', { type: 'bold', text: 'this' }] }] } })
+    await ch.waitNotification('notifications/claude/channel', p => p.content === 'see this')
+    const got = ch.notifications.filter(n => n.method === 'notifications/claude/channel').map(n => n.params.content)
+    expect(got).toEqual(['(location: 22.500000, 114.050000)', '(contact: Ann, +100)', 'see this'])
+  })
+})
+
 describe('bursts', () => {
   const channelMsgs = () => ch.notifications.filter(n => n.method === 'notifications/claude/channel').map(n => n.params)
 
@@ -165,12 +203,26 @@ describe('bursts', () => {
     expect(readFileSync(n.meta.image_path, 'utf8')).toBe('JPEGDATA')
   })
 
-  test('a voice note sends the waiting text first and goes alone', async () => {
+  test('a voice note joins the text waiting before it and goes at once', async () => {
     await boot(allowlist)
-    tg.dm(OWNER, 'listen')
-    tg.dm(OWNER, '', { text: undefined, voice: { file_id: 'v1', file_unique_id: 'V1', duration: 1 } })
+    const a = tg.dm(OWNER, 'listen')
+    const b = tg.dm(OWNER, '', { text: undefined, voice: { file_id: 'v1', file_unique_id: 'V1', duration: 1 } })
+    const n = await ch.waitNotification('notifications/claude/channel', p => p.content.includes('(voice message)'))
+    expect(n.content).toBe('listen\n(voice message)')
+    expect(n.meta.message_ids).toBe(`${a},${b}`)
+    expect(n.meta.attachment_kind).toBe('voice')
+    expect(n.meta.attachment_file_id).toBe('v1')
+    await Bun.sleep(500)
+    expect(channelMsgs()).toHaveLength(1)
+  })
+
+  test('a voice note with no text waiting goes alone', async () => {
+    await boot(allowlist)
+    tg.dm(OWNER, '', { text: undefined, voice: { file_id: 'v2', file_unique_id: 'V2', duration: 1 } })
     await ch.waitNotification('notifications/claude/channel', p => p.content === '(voice message)')
-    expect(channelMsgs().map(p => p.content)).toEqual(['listen', '(voice message)'])
+    tg.dm(OWNER, 'after')
+    await ch.waitNotification('notifications/claude/channel', p => p.content === 'after')
+    expect(channelMsgs().map(p => p.content)).toEqual(['(voice message)', 'after'])
   })
 
   test('TELEGRAM_BURST_MS=0 sends each message on its own', async () => {
@@ -231,6 +283,40 @@ describe('tools', () => {
     expect(text).toMatch(/sent/)
     const call = await tg.waitFor(c => c.method === 'sendMessage' && c.body.text === 'pong', 'sendMessage pong')
     expect(String(call.body.chat_id)).toBe(String(OWNER))
+  })
+
+  test('reply can be silent and hide the link preview', async () => {
+    await boot(allowlist)
+    await ch.tool('reply', { chat_id: String(OWNER), text: 'see https://example.com/x', silent: true, link_preview: false })
+    const call = await tg.waitFor(c => c.method === 'sendMessage' && /example/.test(c.body.text ?? ''), 'quiet message')
+    expect(call.body.disable_notification).toBe(true)
+    expect(call.body.link_preview_options).toEqual({ is_disabled: true })
+    await ch.tool('reply', { chat_id: String(OWNER), text: 'loud https://example.com/y' })
+    const loud = await tg.waitFor(c => c.method === 'sendMessage' && /loud/.test(c.body.text ?? ''), 'loud message')
+    expect(loud.body.disable_notification).toBeUndefined()
+    expect(loud.body.link_preview_options).toBeUndefined()
+    await ch.tool('reply', { chat_id: String(OWNER), text: '**rich**', format: 'rich', silent: true })
+    const rich = await tg.waitFor(c => c.method === 'sendRichMessage', 'quiet rich message')
+    expect(rich.body.disable_notification).toBe(true)
+  })
+
+  test('a very long reply goes as a .md file with its first paragraph as caption', async () => {
+    await boot(allowlist, { TELEGRAM_FILE_REPLY_CHARS: '100' })
+    const text = `Summary first.\n\n${'x'.repeat(200)}`
+    expect(await ch.tool('reply', { chat_id: String(OWNER), text, silent: true })).toMatch(/\.md file \(216 characters\)/)
+    const doc = await tg.waitFor(c => c.method === 'sendDocument', 'sendDocument')
+    expect(doc.body.caption).toBe('Summary first.')
+    expect(Object.values(doc.body).some(v => /^<file reply-\d{8}-\d{6}\.md>$/.test(String(v)))).toBe(true)
+    expect(String(doc.body.disable_notification)).toBe('true')
+    expect(tg.sent('sendMessage').some(c => /xxxx/.test(c.body.text ?? ''))).toBe(false)
+  })
+
+  test('as_file sends even a short reply as a file, without MarkdownV2 escapes in the caption', async () => {
+    await boot(allowlist)
+    await ch.tool('reply', { chat_id: String(OWNER), text: 'Done\\. All good\\!', format: 'markdownv2', as_file: true })
+    const doc = await tg.waitFor(c => c.method === 'sendDocument', 'sendDocument')
+    expect(doc.body.caption).toBe('Done. All good!')
+    expect(tg.sent('sendMessage')).toEqual([])
   })
 
   test('reply in rich format sends a rich message', async () => {
@@ -312,7 +398,8 @@ describe('tools', () => {
   })
 
   test('a rich reply that fails part way sends only the rest as plain text', async () => {
-    await boot(allowlist)
+    // Over one rich message, so no .md file here: the split is what is tested.
+    await boot(allowlist, { TELEGRAM_FILE_REPLY_CHARS: '0' })
     const a = 'a'.repeat(20_000)
     const b = 'b'.repeat(20_000)
     tg.failNext('sendRichMessage', null, { error_code: 400, description: 'Bad Request: rich message rejected' })

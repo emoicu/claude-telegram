@@ -11,8 +11,11 @@
 // the batch too (500 ms, OpenClaw's album window), so a picture and the words
 // about it arrive together.
 //
-// Anything else (a voice note, a video, a sticker, a command) sends the
-// sender's batch first and then goes alone. A message from someone else in the
+// A voice note, audio, a video or a sticker does not wait: it goes out at once,
+// together with the sender's waiting batch, so a comment and the clip it is
+// about (a forward with a comment arrives as the comment, then the clip) reach
+// Claude as one, as Hermes pairs them. A command sends the batch first and
+// then goes alone. A message from someone else in the
 // chat, or one replying to another message than the batch already does, sends
 // the waiting batch first, so the chat keeps its order and each message its
 // reply.
@@ -34,6 +37,7 @@ const REPLY_KEYS = [
   'reply_to_text',
   'reply_is_partial_quote',
   'reply_to_image_path',
+  'reply_to_image_download_failed',
   'reply_to_attachment_kind',
   'reply_to_attachment_file_id',
   'reply_to_attachment_name',
@@ -76,7 +80,8 @@ export function mergeBurst(items: BurstItem[]): BurstItem {
     content += item.content
   })
   const meta: Record<string, string> = { ...items.at(-1)!.meta }
-  for (const k of [...REPLY_KEYS, ...ATTACHMENT_KEYS, 'image_path']) delete meta[k]
+  for (const k of [...REPLY_KEYS, ...ATTACHMENT_KEYS, 'image_path', 'image_download_failed']) delete meta[k]
+  if (items.some(item => item.meta.image_download_failed)) meta.image_download_failed = 'true'
   const replied = items.find(item => item.meta.reply_to_message_id)
   if (replied) for (const k of REPLY_KEYS) if (replied.meta[k] !== undefined) meta[k] = replied.meta[k]!
   const ids = items.map(item => item.meta.message_id).filter(Boolean)
@@ -161,20 +166,28 @@ export function createBurster(opts: {
         if (lanes.get(key) === tail) lanes.delete(key)
       })
     },
-    /** Adds a message to the sender's batch, or with no gap sends it alone after the batch. */
-    add(key: string, chat: string, item: BurstItem, gapMs: number | undefined): void {
+    /**
+     * Adds a message to the sender's batch. With no gap it goes out now: on
+     * its own after the batch, or with joinWaiting as the batch's last message
+     * (a voice note or video right after its comment, as Hermes pairs them).
+     */
+    add(key: string, chat: string, item: BurstItem, gapMs: number | undefined, opts: { joinWaiting?: boolean } = {}): void {
       flushOthers(key, chat)
+      let p = pending.get(key)
+      const reply = replyOf(item)
+      const fits = (b: Pending) =>
+        b.chars + item.content.length <= MAX_CHARS && !(reply && b.items.some(i => replyOf(i) && replyOf(i) !== reply))
       if (gapMs === undefined) {
+        if (opts.joinWaiting && p && fits(p)) {
+          p.items.push(item)
+          flush(key)
+          return
+        }
         flush(key)
         deliver(item)
         return
       }
-      let p = pending.get(key)
-      const reply = replyOf(item)
-      if (
-        p &&
-        (p.chars + item.content.length > MAX_CHARS || (reply && p.items.some(i => replyOf(i) && replyOf(i) !== reply)))
-      ) {
+      if (p && !fits(p)) {
         flush(key)
         p = undefined
       }

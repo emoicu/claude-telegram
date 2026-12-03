@@ -2,6 +2,19 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.13.0] - 2026-12-03
+
+### Added
+
+- Locations, venues, contacts, dice, polls, checklists, forwarded stories, games and rich formatted messages reach Claude as text instead of being dropped. A rich message keeps its headings, lists, tables, quotes and links as Markdown-like text; its media are named. Service messages (members joining, pins, topics) are still ignored.
+- `reply` takes `silent: true` to send without a sound, and `link_preview: false` to hide the link preview card (also on `edit_message`).
+- Very long replies go as a `.md` file with their first paragraph as the caption: text and MarkdownV2 replies over `TELEGRAM_FILE_REPLY_CHARS` (default 12000) and rich replies over one rich message. `as_file: true` asks for it at any length; `TELEGRAM_FILE_REPLY_CHARS=0` sends a file only when asked.
+
+### Changed
+
+- A file download that fails at Telegram's end (a dropped connection, 5xx or 429) is tried again after 2 s and 5 s (`TELEGRAM_DOWNLOAD_RETRY_MS`), for photos and for `download_attachment`. A photo that still could not be fetched is reported with `image_download_failed` (or `reply_to_image_download_failed`), so Claude tells the user instead of answering from the caption alone.
+- A voice note, audio, video, video note or sticker sent right after a text goes to Claude together with it at once, instead of as two messages: a comment and the clip it is about (a forward with a comment) arrive as one, as Hermes pairs them.
+
 ## [1.12.0] - 2026-12-03
 
 ### Added

@@ -106,6 +106,13 @@ export class FakeTelegram {
     this.failures.set(method, [...(this.failures.get(method) ?? []), ...errors])
   }
 
+  private downloadFailures = new Map<string, number>()
+
+  /** The next `times` downloads of `file_path` answer 503. */
+  failDownloads(file_path: string, times: number): void {
+    this.downloadFailures.set(file_path, times)
+  }
+
   /** What getFile returns for `file_id`; `content` is served for download, none answers 404. */
   serveFile(file_id: string, file: { file_path: string; file_unique_id: string; content?: string }): void {
     this.files.set(file_id, file)
@@ -131,6 +138,11 @@ export class FakeTelegram {
     const download = /^\/file\/bot[^/]+\/(.+)$/.exec(pathname)
     if (download) {
       this.calls.push({ method: 'download', body: { file_path: download[1] } })
+      const failing = this.downloadFailures.get(download[1]!) ?? 0
+      if (failing > 0) {
+        this.downloadFailures.set(download[1]!, failing - 1)
+        return new Response('Service Unavailable', { status: 503 })
+      }
       const file = [...this.files.values()].find(f => f.file_path === download[1] && f.content != null)
       return file ? new Response(file.content) : new Response('Not Found', { status: 404 })
     }

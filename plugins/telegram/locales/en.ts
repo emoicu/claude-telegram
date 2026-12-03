@@ -274,6 +274,8 @@ export const en = {
   doctorEnvFile: '.env (bot token)',
   doctorFileMissing: '{name} not found',
   doctorFileOpen: '{name} is readable by others (mode {mode}); run chmod 600',
+  doctorDirOpen: '{name} can be opened by others (mode {mode}); run chmod 700',
+  doctorDirMissing: '{name} does not exist yet',
   doctorFilePrivate: '{name} is private',
   doctorServerLog: 'Server log',
   doctorRouterLog: 'Router log',

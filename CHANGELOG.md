@@ -2,6 +2,29 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.15.0] - 2026-12-03
+
+Fixes from the extended outside review (code the earlier reviews had not read).
+
+### Security
+
+- **`reply` attaches only safe files.** It used to attach any file except the channel's state, reading it past Claude Code's permission checks (for example `~/.ssh` keys). Now only files in the session's working directory, a temp directory, the inbox or `TELEGRAM_SEND_DIRS` go, never `~/.claude` or what looks like keys or credentials; anything else has to be copied there first, which Claude Code asks about.
+- **The command helper presses keys only while the session is idle.** `/model`, `/effort`, `/usage` and `/new` type into the session's terminal; a turn starting meanwhile could have had its permission prompt answered by the helper's Enter. Every Enter and Escape now checks that the session is still idle, Enter runs only when the input line holds exactly the command, and the "Switch model?" dialog is confirmed only when it follows that command.
+- **Topic names come only from people allowed in the group.** The name picks the session's folder and is shown to Claude; it used to be taken from whoever opened the topic. It now reaches Claude quoted, on one line, as a label. A rename also sticks now: a later message no longer brings back the topic's first name.
+- **The router checks who says hello.** A process outside a session's tmux window could connect to the router's socket under that session's name and take its messages; such a hello is now refused.
+- `/telegram:access` and `/telegram:configure` can only be started by you, not by Claude (`disable-model-invocation`).
+- The state directory and the inbox are made private (700, files 600) at every start, downloads are saved that way, `/telegram:configure` creates the directory with 700, and `/doctor` checks both.
+
+### Fixed
+
+- The router runs on macOS: free memory comes from `vm_stat` when there is no `/proc/meminfo`.
+- A MarkdownV2 part Telegram cannot parse is sent as plain text instead of failing the reply half way.
+- Question buttons (AskUserQuestion) answer for 24 hours; older question records are deleted.
+- A held reaction shortcut is one person's: in a group, someone else removing the same emoji no longer cancels it.
+- The router closes the connection of a session that has stopped reading once 64 MiB wait for it.
+- `install.sh --service` quotes the paths in the tmux unit (spaces, `%`).
+- CI: read-only token for the test workflow, actions pinned to commits.
+
 ## [1.14.1] - 2026-12-03
 
 Fixes from a second outside review, of 1.14.0.

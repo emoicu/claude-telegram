@@ -213,3 +213,28 @@ export function isSendablePath(real: string, stateReal: string): boolean {
   const inbox = `${stateReal}${sep}inbox`
   return !(real.startsWith(stateReal + sep) && !real.startsWith(inbox + sep))
 }
+
+const SECRET_DIRS = new Set(['.ssh', '.gnupg', '.aws', '.kube', '.docker', '.azure', '.password-store'])
+const SECRET_FILES = /^(\.env(\..*)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.credentials\.json|credentials(\.json)?|id_(rsa|dsa|ecdsa|ed25519)(_sk)?|.*\.(pem|key|p12|pfx|keystore))$/i
+
+/**
+ * Why the reply tool must not send this file, or undefined when it may. A
+ * file Claude reads is subject to Claude Code's permission checks; a file
+ * the reply tool attaches is read by this server, past those checks. So it
+ * sends only from the inbox and from `roots` (the session's working
+ * directory, temp directories, TELEGRAM_SEND_DIRS), never the channel's own
+ * state, ~/.claude, or anything that looks like a key or credentials.
+ * All paths must already be resolved with realpath.
+ */
+export function unsendableReason(real: string, o: { stateReal: string; roots: string[]; home: string }): string | undefined {
+  const under = (dir: string) => real === dir || real.startsWith(dir.endsWith(sep) ? dir : dir + sep)
+  const inbox = `${o.stateReal}${sep}inbox`
+  if (under(inbox)) return undefined
+  if (!isSendablePath(real, o.stateReal)) return 'it is part of the channel state (token, access list)'
+  const parts = real.split(sep)
+  if (parts.some(p => SECRET_DIRS.has(p)) || SECRET_FILES.test(parts.at(-1) ?? '') || under(`${o.home}${sep}.claude`) || under(`${o.home}${sep}.config${sep}gh`)) {
+    return 'it looks like keys, credentials or private settings'
+  }
+  if (!o.roots.some(under)) return `only files in ${o.roots.join(', ')} or the inbox can be sent; copy the file there first (TELEGRAM_SEND_DIRS adds directories)`
+  return undefined
+}

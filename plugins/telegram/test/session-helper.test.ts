@@ -7,7 +7,7 @@ import { join } from 'node:path'
 const dir = mkdtempSync(join(tmpdir(), 'session-helper-test-'))
 // Keep the helper's own state (log, language) away from the real one.
 process.env.TELEGRAM_STATE_DIR = dir
-const { acquireLock, releaseLock } = await import('../helpers/tmux-session-helper.ts')
+const { acquireLock, inputLine, linesAfterEcho, releaseLock } = await import('../helpers/tmux-session-helper.ts')
 
 let n = 0
 const lockFile = () => join(dir, `lock-${n++}.lock`)
@@ -65,5 +65,30 @@ describe('session helper lock', () => {
     const old = (Date.now() - 2 * 60_000) / 1000
     utimesSync(file, old, old)
     expect(acquireLock(file)).toBe(true)
+  })
+})
+
+describe('reading the screen', () => {
+  const screen = [
+    '❯ /model opus',
+    '  ⎿  Set model to Opus',
+    '',
+    '● Working on it',
+    '────────────────',
+    '❯ /model sonnet',
+    '────────────────',
+  ].join('\n')
+  test('the input line is the prompt line inside the box, not a menu line below it', () => {
+    expect(inputLine(screen)).toBe('/model sonnet')
+    expect(inputLine(`${screen}\n  ❯ /model   Set the AI model`)).toBe('/model sonnet')
+    expect(inputLine('│ ❯ /usage   │')).toBe('/usage')
+    expect(inputLine('no prompt here')).toBeUndefined()
+  })
+  test('a dialog counts only when it comes after the echo of the command', () => {
+    const before = ['● the docs say "Switch model?" asks first', '❯ /model opus', '  ⎿  Set model to Opus'].join('\n')
+    expect(linesAfterEcho(before, '/model opus').some(l => l.includes('Switch model?'))).toBe(false)
+    const after = ['❯ /model opus', ' Switch model?', ' ❯ 1. Yes'].join('\n')
+    expect(linesAfterEcho(after, '/model opus').some(l => l.includes('Switch model?'))).toBe(true)
+    expect(linesAfterEcho(after, '/model haiku')).toEqual([])
   })
 })

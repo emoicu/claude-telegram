@@ -107,10 +107,58 @@ function tmux(...args: string[]): string {
 
 const capture = (pane: string) => tmux('capture-pane', '-t', pane, '-p')
 
+/** A job stopped because the session started working: nothing was run. */
+class Aborted extends Error {}
+
+/**
+ * The text in Claude Code's input line: the ❯ line between two rules
+ * (menus under the box may mark their own lines with ❯), else the last ❯ line.
+ */
+export function inputLine(screen: string): string | undefined {
+  const lines = screen.split('\n')
+  const rule = (l: string | undefined) => (l ?? '').trimStart().startsWith('─')
+  const boxed = lines.filter((l, i) => l.trimStart().startsWith('❯') && rule(lines[i - 1]) && rule(lines[i + 1]))
+  const line = boxed.at(-1) ?? lines.filter(l => l.includes('❯')).at(-1)
+  if (line === undefined) return undefined
+  return line.slice(line.indexOf('❯') + 1).replace(/│\s*$/, '').trim()
+}
+
+/** Lines printed after the last echo of `cmd` (`❯ cmd`): what that command opened. */
+export function linesAfterEcho(screen: string, cmd: string): string[] {
+  const lines = screen.split('\n')
+  let idx = -1
+  lines.forEach((ln, i) => {
+    if (ln.trim() === `❯ ${cmd}`) idx = i
+  })
+  return idx < 0 ? [] : lines.slice(idx + 1)
+}
+
+/**
+ * Press a key only while the session is idle. A permission prompt only
+ * shows during a turn, and Enter there would allow a call nobody has seen;
+ * Escape would cut the turn short. Returns whether the key was pressed.
+ */
+function pressWhileIdle(pane: string, key: string, why: string): boolean {
+  const status = session()?.status
+  if (status !== 'idle') {
+    log(`${key} not pressed (${why}): the session is ${status ?? 'unknown'}`)
+    return false
+  }
+  tmux('send-keys', '-t', pane, key)
+  return true
+}
+
+/** Type a command and run it, only if the session is still idle and the input line holds exactly it. */
 async function typeCommand(pane: string, text: string): Promise<void> {
+  if (session()?.status !== 'idle') throw new Aborted(`the session got busy before ${text}`)
   tmux('send-keys', '-t', pane, '-l', text)
   await sleep(1000)
-  tmux('send-keys', '-t', pane, 'Enter')
+  const typed = inputLine(capture(pane))
+  if (typed !== text || !pressWhileIdle(pane, 'Enter', `run ${text}`)) {
+    // Take back what was typed, so nobody's later Enter runs it.
+    if (typed?.endsWith(text)) tmux('send-keys', '-t', pane, 'C-u')
+    throw new Aborted(`${text} not run: input line ${JSON.stringify(typed ?? '')}, session ${session()?.status ?? 'unknown'}`)
+  }
 }
 
 /** Idle for 3 consecutive seconds, waiting up to 10 minutes. */
@@ -153,7 +201,7 @@ async function jobUsage(pane: string): Promise<void> {
     await typeCommand(pane, '/usage')
     await sleep(4000)
     const screen = capture(pane)
-    tmux('send-keys', '-t', pane, 'Escape')
+    pressWhileIdle(pane, 'Escape', 'close /usage')
     await sleep(1000)
     if (resized) {
       try {
@@ -215,9 +263,10 @@ async function jobSlash(pane: string, cmd: string): Promise<void> {
   for (let i = 0; i < 8; i++) {
     await sleep(1500)
     screen = capture(pane)
-    // Switching model mid-conversation asks "Switch model?" with Yes preselected.
-    if (!confirmed && screen.includes('Switch model?')) {
-      tmux('send-keys', '-t', pane, 'Enter')
+    // Switching model mid-conversation asks "Switch model?" with Yes
+    // preselected: confirm only that dialog, opened by this command.
+    if (!confirmed && linesAfterEcho(screen, cmd).some(l => l.includes('Switch model?'))) {
+      if (!pressWhileIdle(pane, 'Enter', 'confirm the model switch')) break
       confirmed = true
       continue
     }
@@ -226,7 +275,7 @@ async function jobSlash(pane: string, cmd: string): Promise<void> {
   }
   // Older echoes may have scrolled away, which breaks the count; retry once.
   if (!out) out = slashOutput(screen, cmd, 1)
-  if (!out) tmux('send-keys', '-t', pane, 'Escape') // close any panel left open
+  if (!out) pressWhileIdle(pane, 'Escape', 'close a panel left open')
   const described = describeSlash(cmd, out)
   let msg = described.text
   if (confirmed && described.switched) msg += `\n\n${t('helperSlowerNext')}`
@@ -317,6 +366,10 @@ async function runJob(command: string, arg: string): Promise<void> {
     else await jobSlash(pane, `/${command} ${arg}`)
   } catch (err) {
     log(`job ${command} failed: ${err}`)
+    if (err instanceof Aborted) {
+      await send(t('helperBusy', { command }))
+      return
+    }
     await send(t('helperError', { command, error: err instanceof Error ? err.message.split('\n')[0] : t('helperUnknownError') }))
   } finally {
     releaseLock(LOCK)

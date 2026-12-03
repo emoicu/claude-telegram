@@ -274,6 +274,8 @@ export const zh: Messages = {
   doctorEnvFile: '.env（机器人 token）',
   doctorFileMissing: '找不到 {name}',
   doctorFileOpen: '{name} 其他用户也能读（权限 {mode}）；请运行 chmod 600',
+  doctorDirOpen: '{name} 其他用户也能打开（权限 {mode}），请执行 chmod 700',
+  doctorDirMissing: '{name} 还不存在',
   doctorFilePrivate: '{name} 只有你能读',
   doctorServerLog: '插件日志',
   doctorRouterLog: 'router 日志',

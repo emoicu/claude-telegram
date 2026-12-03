@@ -49,7 +49,7 @@ import { type Key, translator } from './lib/i18n.ts'
 import { retryDelayMs } from './lib/retry.ts'
 import { deliverDue, scheduleDir, scheduledSender } from './lib/schedule.ts'
 import { pollFileSlot } from './lib/polls.ts'
-import { isAlive } from './lib/proc.ts'
+import { descendsFrom, isAlive, memInfoMB, parentsFromPs } from './lib/proc.ts'
 import { isNewer } from './lib/version.ts'
 import { groupSenderAllowed } from './lib/access.ts'
 import { changelogMessage, releasesBetween } from './lib/changelog.ts'
@@ -358,16 +358,23 @@ function topicSlotName(chat: string, thread: number): string {
   for (let i = 2; ; i++) if (!slots.has(`${base}-${digits}-${i}`)) return `${base}-${digits}-${i}`
 }
 
-function topicSlot(chat: string, thread: number, title?: string): Slot {
+/**
+ * The slot of a topic. `title` comes from a creation or rename event sent by
+ * someone allowed in the group, and always wins; `fallback`, the name a
+ * plain message's quoted opening message carries, only names a slot that has
+ * none yet (it is the original name, so it must not undo a later rename).
+ */
+function topicSlot(chat: string, thread: number, title?: string, fallback?: string): Slot {
   let s = findTopicSlot(chat, thread)
   if (!s) {
     const name = topicSlotName(chat, thread)
+    title ??= fallback
     s = { name, chat, thread, cwd: cwdFor(title), title, lastActive: Date.now() }
     slots.set(name, s)
     dirty = true
     log(`new topic slot ${name}${title ? ` "${title}"` : ''} → ${s.cwd}`)
-  } else if (title && s.title !== title) {
-    s.title = title
+  } else if ((title && s.title !== title) || (!s.title && fallback)) {
+    s.title = title ?? fallback
     renameWindow(s)
     dirty = true
   }
@@ -442,12 +449,6 @@ function treeRss(pids: number[]): Map<number, number> {
     out.set(root, Math.round(total / 1024))
   }
   return out
-}
-
-function memInfoMB(): { total: number; available: number } {
-  const text = readFileSync('/proc/meminfo', 'utf8')
-  const get = (k: string) => Number(new RegExp(`^${k}:\\s+(\\d+)`, 'm').exec(text)?.[1] ?? 0) / 1024
-  return { total: get('MemTotal'), available: get('MemAvailable') }
 }
 
 const running = () => [...slots.values()].filter(s => alive(runtime(s.name).pid))
@@ -638,9 +639,17 @@ function confirmDialog(slot: Slot, r: Runtime): void {
 
 const encoder = new TextEncoder()
 
+/** A session that stopped reading has this much waiting for it at most; then it is let go. */
+const MAX_SOCKET_BACKLOG = 64 * 1024 * 1024
+
 function send(sock: Socket<SockData>, obj: unknown): void {
   sock.data.out.push(encoder.encode(`${JSON.stringify(obj)}\n`))
   flush(sock)
+  if (sock.data.out.length > 1 && sock.data.out.reduce((n, b) => n + b.length, 0) > MAX_SOCKET_BACKLOG) {
+    logger.warn(`${sock.data.slot ?? 'a session'}: over ${MAX_SOCKET_BACKLOG >> 20} MiB not read, closing its connection`)
+    sock.data.out = []
+    sock.end()
+  }
 }
 
 /** Write what the socket takes; the rest waits for drain. */
@@ -822,10 +831,31 @@ async function carryOn(slot: Slot, r: Runtime, sock: Socket<SockData>): Promise<
   await notify(slot, t('routerContinuing'))
 }
 
-async function onHello(sock: Socket<SockData>, name: string, plugin?: string, can?: string[]): Promise<void> {
+/**
+ * Is the process saying hello one of this slot's tmux window (its Claude
+ * Code or that one's MCP server)? Anything else on this machine could
+ * connect to the socket and take the slot's messages.
+ */
+function fromSlotWindow(name: string, pid: unknown): boolean {
+  const w = windowOf(name)
+  if (!w || typeof pid !== 'number' || !Number.isInteger(pid)) return false
+  try {
+    return descendsFrom(pid, w.pid, parentsFromPs(execFileSync('ps', ['-eo', 'pid=,ppid='], { encoding: 'utf8' })))
+  } catch (err) {
+    ignored('list processes', err)
+    return false
+  }
+}
+
+async function onHello(sock: Socket<SockData>, name: string, pid: unknown, plugin?: string, can?: string[]): Promise<void> {
   const slot = slots.get(name)
   if (!slot) {
     log(`hello from unknown slot ${name}`)
+    return
+  }
+  if (!fromSlotWindow(name, pid)) {
+    logger.warn(`${name}: hello from pid ${String(pid)} refused: not a process of the slot's tmux window`)
+    sock.end()
     return
   }
   sock.data.slot = name
@@ -893,7 +923,7 @@ Bun.listen<SockData>({
         try {
           const msg = JSON.parse(line)
           if (typeof msg.hello === 'string') {
-            void onHello(sock, msg.hello, typeof msg.plugin === 'string' ? msg.plugin : undefined, Array.isArray(msg.can) ? msg.can : undefined)
+            void onHello(sock, msg.hello, msg.pid, typeof msg.plugin === 'string' ? msg.plugin : undefined, Array.isArray(msg.can) ? msg.can : undefined)
           }
         } catch (err) {
           logger.warn('unreadable line from a session', err)
@@ -1020,8 +1050,13 @@ async function handleUpdate(u: any): Promise<void> {
   const source = msg ?? cq?.message
   const thread: number | undefined = source?.is_topic_message ? source.message_thread_id : undefined
   const chatId = String(chat.id)
-  const title: string | undefined =
-    msg?.forum_topic_created?.name ?? msg?.forum_topic_edited?.name ?? msg?.reply_to_message?.forum_topic_created?.name
+  // A topic's name picks the session's folder and is shown to Claude: take
+  // it only from people allowed in the group (the sender is checked below;
+  // the quoted opening message may be by anyone).
+  const title: string | undefined = msg?.forum_topic_created?.name ?? msg?.forum_topic_edited?.name
+  const opening = msg?.reply_to_message
+  const fallback: string | undefined =
+    opening?.forum_topic_created?.name && allowedInGroup(chatId, String(opening.from?.id ?? '')) ? opening.forum_topic_created.name : undefined
   if (!thread) {
     if (msg && ACTIONABLE.some(k => k in msg) && allowedInGroup(chatId, from)) {
       await api('sendMessage', {
@@ -1032,7 +1067,7 @@ async function handleUpdate(u: any): Promise<void> {
     return
   }
   if (!allowedInGroup(chatId, from)) return
-  const slot = topicSlot(chatId, thread, title)
+  const slot = topicSlot(chatId, thread, title, fallback)
   if (msg?.forum_topic_closed) {
     slot.closed = true
     slot.interrupted = undefined

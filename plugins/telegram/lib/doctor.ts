@@ -36,6 +36,13 @@ export function checkFileMode(name: string, mode: number | undefined, t: T = tEn
   return perm & 0o077 ? fail(t('doctorFileOpen', { name, mode: perm.toString(8) })) : ok(t('doctorFilePrivate', { name }))
 }
 
+/** The state directory and the inbox hold what people sent: owner only. */
+export function checkDirMode(name: string, mode: number | undefined, t: T = tEn): Check {
+  if (mode == null) return ok(t('doctorDirMissing', { name }))
+  const perm = mode & 0o777
+  return perm & 0o077 ? fail(t('doctorDirOpen', { name, mode: perm.toString(8) })) : ok(t('doctorFilePrivate', { name }))
+}
+
 export type LogSummary = { warnings: number; errors: number; lastProblem?: string }
 
 /** Count warnings and errors in log lines newer than `sinceMs`. */

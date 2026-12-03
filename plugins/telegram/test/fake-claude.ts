@@ -47,13 +47,13 @@ await Bun.connect({
       // An older plugin (fake-no-resume) does not say what it can do.
       const can = existsSync(join(dir, 'fake-no-resume')) ? {} : { can: ['resume'] }
       if (existsSync(join(dir, 'fake-split-hello'))) {
-        const bytes = Buffer.from(`${JSON.stringify({ hello: process.env.TELEGRAM_SLOT, plugin: '9.9.9-ü', ...can })}\n`)
+        const bytes = Buffer.from(`${JSON.stringify({ hello: process.env.TELEGRAM_SLOT, pid: process.pid, plugin: '9.9.9-ü', ...can })}\n`)
         const cut = bytes.indexOf(Buffer.from('ü')) + 1 // between the two bytes of ü
         sock.write(bytes.subarray(0, cut))
         setTimeout(() => sock.write(bytes.subarray(cut)), 300)
         return
       }
-      sock.write(`${JSON.stringify({ hello: process.env.TELEGRAM_SLOT, plugin, ...can })}\n`)
+      sock.write(`${JSON.stringify({ hello: process.env.TELEGRAM_SLOT, pid: process.pid, plugin, ...can })}\n`)
     },
     data(_sock, chunk) {
       appendFileSync(join(dir, 'received.log'), chunk)

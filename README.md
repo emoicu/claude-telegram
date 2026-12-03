@@ -198,6 +198,7 @@ Everything is optional; set variables in `~/.claude/channels/telegram/.env` or t
 | `TELEGRAM_NOTIFY` | on | `off` disables the terminal-prompt notice and failure alerts |
 | `TELEGRAM_CONTEXT_WINDOW` | — | Context size in tokens, to show usage as a percentage |
 | `TELEGRAM_INBOX_KEEP_DAYS` | 30 | Delete downloaded files older than this (`0` keeps all) |
+| `TELEGRAM_SEND_DIRS` | | More directories `reply` may attach files from, `:`-separated (besides the working directory, temp directories and the inbox) |
 | `TELEGRAM_FILE_REPLY_CHARS` | 12000 | Text and MarkdownV2 replies longer than this many characters, and rich replies longer than one rich message, go as a `.md` file (`0`: only when Claude passes `as_file`; empty: the default) |
 | `TELEGRAM_DOWNLOAD_RETRY_MS` | 2000,5000 | Waits in ms before trying a failed file download again (connection dropped, 5xx or 429, which also waits as long as Telegram asks); a download that timed out is not retried; empty: no retries |
 | `TELEGRAM_BURST_MS` | 300 | Quiet window in ms after which a burst of texts, photos and files from one sender goes to Claude as one message (`0`: each on its own; pieces of a long paste still join) |

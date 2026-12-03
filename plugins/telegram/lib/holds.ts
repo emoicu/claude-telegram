@@ -19,8 +19,9 @@ export class Holds {
     private readonly now: () => number = Date.now,
   ) {}
 
-  static key(chat: string, messageId: number, emoji: string): string {
-    return `${chat}:${messageId}:${emoji}`
+  /** One person's reaction: in a group, someone else's same emoji is theirs to take back. */
+  static key(chat: string, messageId: number, emoji: string, user: string): string {
+    return `${chat}:${messageId}:${emoji}:${user}`
   }
 
   /**

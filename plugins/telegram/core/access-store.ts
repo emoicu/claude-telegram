@@ -4,24 +4,56 @@
 
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Bot, Context } from 'grammy'
 import {
-  type Access, decideInbound, defaultAccess, type GateResult, groupSenderAllowed, isAllowedChat, isSendablePath, parseAccess, pruneExpired,
+  type Access, decideInbound, defaultAccess, type GateResult, groupSenderAllowed, isAllowedChat, parseAccess, pruneExpired, unsendableReason,
 } from '../lib/access.ts'
 import { ACCESS_FILE, APPROVED_DIR, ignored, log, STATE_DIR, STATIC, t, TOPIC_CHAT } from './config.ts'
 
-// reply's files param takes any path. .env is ~60 bytes and ships as a
-// document. Claude can already Read+paste file contents, so this isn't a new
-// exfil channel for arbitrary paths — but the server's own state is the one
-// thing Claude has no reason to ever send.
+// LOCAL PATCH: reply's files param used to take any path ("Claude can
+// already Read and paste it"), but this server reads the file past Claude
+// Code's permission checks. Only the inbox, the session's working directory
+// and temp directories, minus anything that looks like a secret.
+function sendRoots(): string[] {
+  const dirs = [process.env.CLAUDE_PROJECT_DIR, tmpdir(), '/tmp', ...(process.env.TELEGRAM_SEND_DIRS ?? '').split(':')]
+  const out: string[] = []
+  for (const d of dirs) {
+    if (!d?.trim()) continue
+    try {
+      const real = realpathSync(d.trim())
+      if (!out.includes(real)) out.push(real)
+    } catch {
+      // A directory that does not exist adds nothing.
+    }
+  }
+  return out
+}
+
 export function assertSendable(f: string): void {
-  let real: string, stateReal: string
+  let real: string
   try {
     real = realpathSync(f)
+  } catch {
+    return // statSync will fail properly
+  }
+  let stateReal = STATE_DIR
+  try {
     stateReal = realpathSync(STATE_DIR)
-  } catch { return } // statSync will fail properly; or STATE_DIR absent → nothing to leak
-  if (!isSendablePath(real, stateReal)) throw new Error(`refusing to send channel state: ${f}`)
+  } catch {
+    // No state directory yet: nothing of it to leak.
+  }
+  const why = unsendableReason(real, { stateReal, roots: sendRoots(), home: realHome() })
+  if (why) throw new Error(`refusing to send ${f}: ${why}`)
+}
+
+function realHome(): string {
+  try {
+    return realpathSync(homedir())
+  } catch {
+    return homedir()
+  }
 }
 
 export function readAccessFile(): Access {

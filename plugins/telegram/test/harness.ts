@@ -321,9 +321,12 @@ export class Channel {
     this.write({ method, params })
   }
 
+  /** The server's answer to initialize (its instructions and capabilities). */
+  initialized: Json = {}
+
   /** The MCP handshake only (a server that does not poll Telegram). */
   async handshake(): Promise<void> {
-    await this.request('initialize', {
+    this.initialized = await this.request('initialize', {
       protocolVersion: '2025-06-18',
       capabilities: {},
       clientInfo: { name: 'e2e', version: '1' },

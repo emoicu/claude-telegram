@@ -236,6 +236,9 @@ EOF
   done
   path="$path:/usr/local/bin:/usr/bin:/bin"
   tmux_bin=$(command -v tmux)
+  # Quoted for sh, with % doubled for systemd: paths may hold spaces or %.
+  q_tmux="\"$(printf '%s' "$tmux_bin" | sed 's/%/%%/g')\""
+  q_log="\"$(printf '%s' "$STATE_DIR/router/router.log" | sed 's/%/%%/g')\""
   mkdir -p "$UNIT_DIR"
   cat >"$UNIT_DIR/$TMUX_UNIT" <<EOF
 # Written by claude-telegram's install.sh --service.
@@ -253,8 +256,8 @@ Type=oneshot
 RemainAfterExit=yes
 Environment=PATH=$path
 Environment=LANG=C.UTF-8
-ExecStart=/bin/sh -c '$tmux_bin has-session -t =claude 2>/dev/null && exit 0; $tmux_bin -u new-session -d -s claude -n log tail -n 50 -F $STATE_DIR/router/router.log && touch %t/claude-telegram-tmux.owned'
-ExecStop=/bin/sh -c '[ -e %t/claude-telegram-tmux.owned ] || exit 0; rm -f %t/claude-telegram-tmux.owned; $tmux_bin kill-session -t =claude 2>/dev/null; exit 0'
+ExecStart=/bin/sh -c '$q_tmux has-session -t =claude 2>/dev/null && exit 0; $q_tmux -u new-session -d -s claude -n log tail -n 50 -F $q_log && touch %t/claude-telegram-tmux.owned'
+ExecStop=/bin/sh -c '[ -e %t/claude-telegram-tmux.owned ] || exit 0; rm -f %t/claude-telegram-tmux.owned; $q_tmux kill-session -t =claude 2>/dev/null; exit 0'
 EOF
   cat >"$UNIT_DIR/$UNIT" <<EOF
 # Written by claude-telegram's install.sh --service.

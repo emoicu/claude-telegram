@@ -1,10 +1,12 @@
 // Collects the facts for /doctor (lib/doctor.ts holds the checks).
 
 import { closeSync, fstatSync, openSync, readFileSync, readSync, statfsSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
   checkAccess,
   checkActivityHook,
+  checkDirMode,
   checkDisk,
   checkFileMode,
   checkLog,
@@ -16,7 +18,7 @@ import {
 import { listScheduled, scheduleDir } from '../lib/schedule.ts'
 import type { T } from '../lib/i18n.ts'
 import { loadAccess } from './access-store.ts'
-import { ACCESS_FILE, channelMode, ENV_FILE, routed, SLOT, STATE_DIR } from './config.ts'
+import { ACCESS_FILE, channelMode, ENV_FILE, INBOX_DIR, routed, SLOT, STATE_DIR } from './config.ts'
 
 const DAY_MS = 86_400_000
 
@@ -85,6 +87,8 @@ export function doctorReport(info: { botUsername: string; pluginVersion: string;
     ...checkAccess(loadAccess(), groupTitles(), t),
     checkFileMode(t('doctorEnvFile'), modeOf(ENV_FILE), t),
     checkFileMode('access.json', modeOf(ACCESS_FILE), t),
+    checkDirMode(STATE_DIR.replace(homedir(), '~'), modeOf(STATE_DIR), t),
+    checkDirMode('inbox', modeOf(INBOX_DIR), t),
     checkLog(t('doctorServerLog'), logSummary(join(STATE_DIR, 'logs', `server-${SLOT}.log`), now), t),
     ...(routed ? [checkLog(t('doctorRouterLog'), logSummary(join(STATE_DIR, 'router', 'router.log'), now), t)] : []),
     checkActivityHook(mtimeOf(join(STATE_DIR, 'activity', `${SLOT}.jsonl`)), now, t),

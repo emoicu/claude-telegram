@@ -8,6 +8,7 @@ import {
   isAllowedChat,
   isMentionedIn,
   isSendablePath,
+  unsendableReason,
   MAX_PENDING,
   PAIRING_TTL_MS,
   parseAccess,
@@ -180,6 +181,27 @@ describe('isMentionedIn', () => {
     const m = { text: 'Claude, help', entities: [] }
     expect(isMentionedIn(m, 'mybot', ['(', '^claude'])).toBe(true)
     expect(isMentionedIn(m, 'mybot', ['('])).toBe(false)
+  })
+})
+
+describe('unsendableReason', () => {
+  const o = { stateReal: '/home/u/.claude/channels/telegram', roots: ['/home/u/proj', '/tmp'], home: '/home/u' }
+  test('the inbox, the working directory and temp directories are fine', () => {
+    expect(unsendableReason('/home/u/.claude/channels/telegram/inbox/p.jpg', o)).toBeUndefined()
+    expect(unsendableReason('/home/u/proj/out/chart.png', o)).toBeUndefined()
+    expect(unsendableReason('/tmp/claude-1000/report.md', o)).toBeUndefined()
+  })
+  test('the channel state, ~/.claude and secrets are refused, even inside a root', () => {
+    expect(unsendableReason('/home/u/.claude/channels/telegram/.env', o)).toMatch(/channel state/)
+    expect(unsendableReason('/home/u/.claude/.credentials.json', o)).toMatch(/credentials/)
+    for (const f of ['/home/u/proj/.env', '/home/u/proj/.env.local', '/tmp/x/.ssh/config', '/home/u/proj/certs/server.key', '/tmp/id_ed25519', '/home/u/proj/.git-credentials']) {
+      expect(unsendableReason(f, o)).toMatch(/credentials/)
+    }
+  })
+  test('anything else must be copied into a root first', () => {
+    expect(unsendableReason('/home/u/notes.txt', o)).toMatch(/copy the file there first/)
+    expect(unsendableReason('/home/u/proj-other/a.txt', o)).toMatch(/copy the file there first/)
+    expect(unsendableReason('/etc/passwd', o)).toMatch(/copy the file there first/)
   })
 })
 

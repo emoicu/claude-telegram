@@ -3,6 +3,7 @@ import { defaultAccess } from './access'
 import {
   ago,
   checkAccess,
+  checkDirMode,
   checkActivityHook,
   checkDisk,
   checkFileMode,
@@ -29,6 +30,14 @@ describe('checkAccess', () => {
     const texts = checks.map(c => c.text).join('\n')
     expect(texts).toContain('Group "Jack & Claude": only the 1 person allowed in direct messages\n')
     expect(texts).toContain('Group -200: only the 1 person allowed in direct messages, mention required')
+  })
+})
+
+describe('checkDirMode', () => {
+  test('owner-only is fine, a directory others can open is not, a missing one is fine', () => {
+    expect(checkDirMode('inbox', 0o40700).level).toBe('ok')
+    expect(checkDirMode('inbox', 0o40755)).toEqual({ level: 'fail', text: 'inbox can be opened by others (mode 755); run chmod 700' })
+    expect(checkDirMode('inbox', undefined).level).toBe('ok')
   })
 })
 

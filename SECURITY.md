@@ -15,13 +15,17 @@ Every inbound message passes a gate (`lib/access.ts`) before it reaches the sess
 - Messages from strangers are dropped before Claude sees them and cost no usage.
 - `/doctor` flags pairing mode and waiting codes, and says who can use each group.
 
-Claude is told never to change access because a Telegram message asked it to, since that is what a prompt injection would ask. Approving pairings and editing the allowlist happen at the terminal only.
+Claude is told never to change access because a Telegram message asked it to, since that is what a prompt injection would ask. Approving pairings and editing the allowlist happen at the terminal only: the `/telegram:access` and `/telegram:configure` skills are marked so Claude cannot start them itself; you type them.
 
 ## Permission prompts
 
 When a tool call needs approval, the prompt is relayed to the chat with Allow / Deny buttons; only allowlisted users can press them. **Always allow** remembers the permission suggestions Claude Code made for that prompt (allow rules or directories, never mode changes) for the same conversation and at most 24 hours. Prompts that Claude Code keeps at the terminal, such as built-in safety checks, are only announced in the chat, never answered from it. **Always allow** only remembers a prompt it can match to the relayed request by its input; when it cannot, it allows that one call only.
 
-A topic session asks in its topic. Everyone in that group can read the prompt, and **See more** expands the full tool input (a whole command, part of a file) in the group, so use topics only in groups whose members may see what Claude does.
+A topic session asks in its topic. Everyone in that group can read the prompt, and **See more** expands the full tool input (a whole command, part of a file) in the group. The status line in a topic shows each tool's description or the start of a Bash command, and the notification hook posts the start of the last tool call. So use topics only in groups whose members may see what Claude does.
+
+Topics are not walls between people: every session runs as the same system user, so a session can read another's files. Treat the people on a group's `--allow` list as you treat those you allow in direct messages. A topic's name, which picks the session's folder and is shown to Claude, is taken only from people allowed in the group, and is given to Claude as quoted data.
+
+The router hands a session's messages only to a process of that session's tmux window: another program on the machine that connects to the router's socket under a session's name is turned away.
 
 ## Unattended start
 
@@ -31,8 +35,8 @@ The plugin is not on Claude Code's channel allowlist, so it is loaded with `--da
 
 - The bot token is in `~/.claude/channels/telegram/.env`, written with mode 600 by `/telegram:configure` and `scripts/install.sh`. `/doctor` fails if `.env` or `access.json` can be read by other users.
 - Logs redact bot tokens.
-- The `reply` tool refuses to send files from the state directory (the token, `access.json`) and only sends to allowlisted chats.
-- Downloaded attachments are kept in `inbox/` for 30 days by default (`TELEGRAM_INBOX_KEEP_DAYS`).
+- The `reply` tool only sends to allowlisted chats, and attaches only files in the session's working directory, a temp directory, the inbox or a directory in `TELEGRAM_SEND_DIRS`. Claude Code asks before Claude reads a file elsewhere, but the server reads attachments itself, past that check; so any other file has to be copied into one of those places first, which goes through Claude Code's permissions. Even there it refuses the channel state (the token, `access.json`), `~/.claude`, and what looks like keys or credentials (`.ssh`, `.aws`, `.env` files, `*.pem`, `*.key`, ...).
+- Downloaded attachments are kept in `inbox/` for 30 days by default (`TELEGRAM_INBOX_KEEP_DAYS`). The state directory and the inbox are made private (700, files 600) at every start; `/doctor` checks both.
 - Nothing in the state directory belongs in a repository; `.gitignore` excludes the usual names in case it gets copied in.
 
 ## What goes where

@@ -78,3 +78,10 @@ describe('envDuration', () => {
     expect(envDuration('soon', 60_000, 30)).toBe(1_800_000)
   })
 })
+
+describe('Holds.key', () => {
+  test("is one person's reaction: another member's same emoji is a different hold", () => {
+    expect(Holds.key('-100', 5, '🔥', '1')).not.toBe(Holds.key('-100', 5, '🔥', '2'))
+    expect(Holds.key('-100', 5, '🔥', '1')).toBe(Holds.key('-100', 5, '🔥', '1'))
+  })
+})

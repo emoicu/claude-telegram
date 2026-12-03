@@ -32,6 +32,7 @@ import {
   saveScheduled, scheduleDir, scheduledSender,
 } from './lib/schedule.ts'
 import { channelMarker, inStartupWindow } from './lib/delivery.ts'
+import { type BurstItem, burstGap, createBurster, TEXT_GAP_MS } from './lib/burst.ts'
 import { envDuration, Holds } from './lib/holds.ts'
 import { addPoll, describeAnswer, MAX_POLL_OPTIONS, type PollRecord } from './lib/polls.ts'
 import { bare, DEFAULT_LABELS, mergeShortcuts, PAUSE_REACTION, QUICK_FIRST, type Shortcut } from './lib/shortcuts.ts'
@@ -202,7 +203,7 @@ const mcp = new Server(
     instructions: [
       'The sender reads Telegram, not this session. Anything you want them to see must go through the reply tool — your transcript output never reaches their chat.',
       '',
-      'Messages from Telegram arrive as <channel source="telegram" chat_id="..." message_id="..." user="..." ts="...">. If the tag has an image_path attribute, Read that file — it is a photo the sender attached. If the tag has attachment_file_id, call download_attachment with that file_id to fetch the file, then Read the returned path. Reply with the reply tool — pass chat_id back. Use reply_to (set to a message_id) only when replying to an earlier message; the latest message doesn\'t need a quote-reply, omit reply_to for normal responses.',
+      'Messages from Telegram arrive as <channel source="telegram" chat_id="..." message_id="..." user="..." ts="...">. If the tag has an image_path attribute, Read that file — it is a photo the sender attached. Messages a sender sends in quick succession arrive as one tag: their texts joined line by line, message_ids listing every message id, image_paths listing every photo and attachment_file_ids every file when there are several. If the tag has attachment_file_id, call download_attachment with that file_id to fetch the file, then Read the returned path. Reply with the reply tool — pass chat_id back. Use reply_to (set to a message_id) only when replying to an earlier message; the latest message doesn\'t need a quote-reply, omit reply_to for normal responses.',
       '',
       'reply accepts file paths (files: ["/abs/path.png"]) for attachments. Use react to add emoji reactions, and edit_message for interim progress updates. Edits don\'t trigger push notifications — when a long task completes, send a new reply so the user\'s device pings.',
       '',
@@ -953,6 +954,12 @@ function shutdown(): void {
   if (shuttingDown) return
   shuttingDown = true
   log.info('shutting down')
+  // Messages still waiting to be joined go now (LOCAL PATCH: lib/burst.ts).
+  try {
+    bursts.flushAll()
+  } catch (err) {
+    ignored('hand on waiting messages at shutdown', err)
+  }
   try {
     if (parseInt(readFileSync(PID_FILE, 'utf8'), 10) === process.pid) rmSync(PID_FILE)
   } catch (err) {
@@ -1636,6 +1643,8 @@ async function handleInbound(
   // ordinary message.
   const permMatch = PERMISSION_REPLY_RE.exec(text)
   if (permMatch && access.allowFrom.includes(String(from.id))) {
+    // Text sent before the answer reaches Claude first.
+    bursts.flushChat(chat_id)
     void mcp.notification({
       method: 'notifications/claude/channel/permission',
       params: {
@@ -1670,8 +1679,6 @@ async function handleInbound(
       .catch(() => {})
   }
 
-  const imagePath = downloadImage ? await downloadImage() : undefined
-
   // LOCAL PATCH: pass quote-reply context (upstream issue #7068 / PR #7048).
   // Prefer the user's partial quote; fall back to the replied message's text.
   // Sanitized with safeName and truncated — it's quoted content, not instructions.
@@ -1690,11 +1697,17 @@ async function handleInbound(
     ? safeName(replyMsg.from.username ?? String(replyMsg.from.id))
     : undefined
 
-  // image_path goes in meta only — an in-content "[image attached — read: PATH]"
-  // annotation is forgeable by any allowlisted sender typing that string.
-  const notification = {
-    method: 'notifications/claude/channel',
-    params: {
+  // LOCAL PATCH: messages a sender sends in quick succession reach Claude as
+  // one (lib/burst.ts). Each sender's messages go through one lane, so a
+  // photo still downloading is not overtaken by the text sent after it.
+  const burstKey = `${chat_id}:${ctx.message?.message_thread_id ?? ''}:${from.id}`
+  const burstKind = downloadImage || attachment?.kind === 'document' ? 'file' : attachment ? 'other' : 'text'
+  if (downloadImage) bursts.hold(burstKey, chat_id)
+  bursts.inOrder(burstKey, async () => {
+    const imagePath = downloadImage ? await downloadImage() : undefined
+    // image_path goes in meta only — an in-content "[image attached — read: PATH]"
+    // annotation is forgeable by any allowlisted sender typing that string.
+    const item: BurstItem = {
       content: text,
       meta: {
         chat_id,
@@ -1717,10 +1730,24 @@ async function handleInbound(
           ...(attachment.name ? { attachment_name: attachment.name } : {}),
         } : {}),
       },
-    },
-  }
-  deliverInbound(notification, chat_id, msgId)
+    }
+    const gap = burstGap({ kind: burstKind, text, textGapMs: BURST_MS, afterFragment: bursts.afterFragment(burstKey) })
+    bursts.add(burstKey, chat_id, item, gap)
+  })
 }
+
+// LOCAL PATCH: joining a quick burst (lib/burst.ts). TELEGRAM_BURST_MS is the
+// quiet window for ordinary text (default 300); 0 sends each message on its
+// own, except the pieces of a long paste Telegram split, which still join.
+const BURST_ENV = Number(process.env.TELEGRAM_BURST_MS)
+const BURST_MS = process.env.TELEGRAM_BURST_MS && Number.isFinite(BURST_ENV) ? Math.max(0, BURST_ENV) : TEXT_GAP_MS
+const bursts = createBurster({
+  deliver: item => {
+    const id = item.meta.message_id
+    deliverInbound({ method: 'notifications/claude/channel', params: item }, item.meta.chat_id!, id ? Number(id) : undefined)
+  },
+  onError: err => log.warn('failed to hand a message on', err),
+})
 
 // LOCAL PATCH: delivery check (lib/delivery.ts). A session that is still
 // starting has been seen to drop a channel message (one resumed after its

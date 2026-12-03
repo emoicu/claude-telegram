@@ -101,6 +101,48 @@ describe('photos', () => {
   })
 })
 
+describe('bursts', () => {
+  const channelMsgs = () => ch.notifications.filter(n => n.method === 'notifications/claude/channel').map(n => n.params)
+
+  test('texts sent in quick succession reach Claude as one message', async () => {
+    await boot(allowlist)
+    const a = tg.dm(OWNER, 'first')
+    const b = tg.dm(OWNER, 'second')
+    const n = await ch.waitNotification('notifications/claude/channel', p => p.content.includes('second'))
+    expect(n.content).toBe('first\nsecond')
+    expect(n.meta.message_id).toBe(String(b))
+    expect(n.meta.message_ids).toBe(`${a},${b}`)
+    await Bun.sleep(500)
+    expect(channelMsgs()).toHaveLength(1)
+  })
+
+  test('a photo and the words sent after it arrive together', async () => {
+    await boot(allowlist)
+    tg.serveFile('bp1', { file_path: 'photos/b.jpg', file_unique_id: 'B1', content: 'JPEGDATA' })
+    tg.dm(OWNER, '', { text: undefined, photo: [{ file_id: 'bp1', file_unique_id: 'B1', width: 10, height: 10 }] })
+    tg.dm(OWNER, 'what is this')
+    const n = await ch.waitNotification('notifications/claude/channel', p => p.content.includes('what is this'))
+    expect(n.content).toBe('(photo)\nwhat is this')
+    expect(readFileSync(n.meta.image_path, 'utf8')).toBe('JPEGDATA')
+  })
+
+  test('a voice note sends the waiting text first and goes alone', async () => {
+    await boot(allowlist)
+    tg.dm(OWNER, 'listen')
+    tg.dm(OWNER, '', { text: undefined, voice: { file_id: 'v1', file_unique_id: 'V1', duration: 1 } })
+    await ch.waitNotification('notifications/claude/channel', p => p.content === '(voice message)')
+    expect(channelMsgs().map(p => p.content)).toEqual(['listen', '(voice message)'])
+  })
+
+  test('TELEGRAM_BURST_MS=0 sends each message on its own', async () => {
+    await boot(allowlist, { TELEGRAM_BURST_MS: '0' })
+    tg.dm(OWNER, 'one')
+    tg.dm(OWNER, 'two')
+    await ch.waitNotification('notifications/claude/channel', p => p.content === 'two')
+    expect(channelMsgs().map(p => p.content)).toEqual(['one', 'two'])
+  })
+})
+
 describe('pairing confirmation', () => {
   test('an approval dropped by /telegram:access is confirmed to the user and cleaned up', async () => {
     await boot(allowlist)

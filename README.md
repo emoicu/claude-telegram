@@ -24,6 +24,7 @@ A personally maintained fork of the official [Claude Code Telegram channel plugi
 - Send text, photos, files and voice messages; get back text, photos and files, with several photos grouped into one album
 - Rich replies in GitHub-flavored Markdown: headings, tables, code blocks, task lists, collapsible sections (up to 32k characters)
 - Quote-reply context: Claude sees which message you replied to or quoted
+- Quick bursts join: a few texts sent in a row, a long paste Telegram split, an album, or a screenshot and the question after it reach Claude as one message, so it answers once
 - Times rendered in each reader's own time zone
 
 **👀 Live work status**
@@ -191,6 +192,7 @@ Everything is optional; set variables in `~/.claude/channels/telegram/.env` or t
 | `TELEGRAM_NOTIFY` | on | `off` disables the terminal-prompt notice and failure alerts |
 | `TELEGRAM_CONTEXT_WINDOW` | — | Context size in tokens, to show usage as a percentage |
 | `TELEGRAM_INBOX_KEEP_DAYS` | 30 | Delete downloaded files older than this (`0` keeps all) |
+| `TELEGRAM_BURST_MS` | 300 | Quiet window in ms after which a burst of texts, photos and files from one sender goes to Claude as one message (`0`: each on its own; pieces of a long paste still join) |
 | `TELEGRAM_CHANNEL_MODE` | auto | `always` / `never` override channel-only polling |
 | `TELEGRAM_API_ROOT` | `https://api.telegram.org` | Bot API base URL, for a self-hosted Bot API server (the tests point it at a fake one) |
 | `TELEGRAM_LANG` | — | `en` or `zh`: language of the bot's messages, overriding `/language` |
@@ -228,6 +230,7 @@ Based on upstream plugin v0.0.7 (commit `b5b01ac`); the latest upstream change t
 <summary>Full list of changes</summary>
 
 - **Quote-reply context**: inbound messages carry `reply_to_message_id`, `reply_to_user` and `reply_to_text` when the user replies to or quotes a message.
+- **Burst joining**: texts, photos and documents one sender sends in quick succession reach Claude as one message (`lib/burst.ts`), with `message_ids`, `image_paths` and `attachment_file_ids` listing every part. Timings follow OpenClaw's Telegram inbound debounce: 300 ms for text, 500 ms for files, 1.5 s after a piece of a split paste, at most 12 messages, 50,000 characters and 7.5 s per batch. Voice notes, videos, stickers and commands go alone, after the waiting batch.
 - **Channel-only polling**: the plugin connects to Telegram only when its Claude Code process loaded it as a channel. Other sessions on the same host (for example `claude --bg`) no longer take over the bot. Override with `TELEGRAM_CHANNEL_MODE=always|never`.
 - **Live work status**: while Claude is busy, the bot keeps the typing indicator alive and, for longer turns, shows a one-line status (elapsed time · step count · current step), plus one short line of what Claude last wrote. The message is deleted when the turn ends. Busy/idle comes from Claude Code's session file and steps from the transcript, both internal formats, so an activity hook (`hooks/activity-telegram.ts` on `UserPromptSubmit`, `PreToolUse`, `PostToolUseFailure`, `Stop`, `StopFailure`) also reports the turn through documented hooks: its steps are preferred, and it decides busy/idle when the session file cannot be read. It adds about 10–60 ms to each tool call. Disable with `TELEGRAM_STATUS=off`; preset the target chat with `TELEGRAM_STATUS_CHAT`.
 - **Host-handled session commands**: when `TELEGRAM_COMMAND_HELPER` points at an executable, `/new`, `/usage`, `/model [name]` and `/effort [level]` are handled by the plugin, which runs `<helper> <command> [arg]` instead of forwarding the message to Claude. The commands are added to the bot menu, and the message gets a 👌 reaction as acknowledgement. Arguments are limited to letters, digits and `. _ : -`. A bare `/model` or `/effort` gets inline buttons under the message (with a Cancel button); picking one runs the helper with that option.

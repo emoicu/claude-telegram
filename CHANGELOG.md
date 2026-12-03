@@ -2,6 +2,12 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.11.0] - 2026-12-03
+
+### Added
+
+- Messages one sender sends in quick succession reach Claude as one, so Claude answers the whole burst once: a few texts, a long paste Telegram split into pieces (joined back whole), an album, or a screenshot followed by the question about it. The tag lists every part in `message_ids`, `image_paths` and `attachment_file_ids`. Ordinary text waits 300 ms for the next message, photos and files 500 ms, a piece of a split paste 1.5 s; a batch holds at most 12 messages and goes out 7.5 s after its first at the latest. Voice notes, videos, stickers, commands and answers to permission prompts send the waiting batch first and go alone. The timings follow OpenClaw's Telegram inbound debounce. `TELEGRAM_BURST_MS` sets the text window; `0` sends each message on its own.
+
 ## [1.10.0] - 2026-12-02
 
 ### Added

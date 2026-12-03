@@ -2,6 +2,27 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.14.0] - 2026-12-03
+
+Fixes from an outside code review.
+
+### Changed
+
+- **Who can use a group** is one rule everywhere (`groupSenderAllowed` in `lib/access.ts`): the people in the direct-message allowlist plus those in the group's `--allow` list. A group added without `--allow` no longer lets every member talk to Claude or press its buttons; the channel server, the button gate and the router used to disagree on this. `/doctor` now says who can use each group.
+- A topic session (router mode) hears every message in its own topic without a mention. Telegram makes a plain message in a topic a reply to the topic's opening message, so with the default `requireMention` such messages used to be dropped.
+- `/help` shows the guide only to paired users; someone not paired yet gets the `/start` text.
+
+### Fixed
+
+- A direct message from a stranger no longer changes where the router sends a carry-on request or a translated changelog: only allowlisted users count.
+- The router keeps at most 200 updates for a session that is not running, and none from strangers unless pairing is on, so strangers cannot fill its memory and disk while a session restarts.
+- **Always allow** no longer guesses: it used to take the only unanswered prompt of a tool when the preview did not match, which could remember the wrong call. Previews are now matched in Claude Code's `{ "key": value }` form too, including ones with stretches cut out; with no match, the call is allowed once and a warning is logged.
+- `scripts/install.sh` checks the token with the URL on curl's stdin, so it does not show up in `ps`.
+
+### Documentation
+
+- SECURITY.md: the router confirms Claude Code's "Loading development channels" dialog for the sessions it starts, and **See more** on a permission prompt in a topic shows the full tool input to the whole group.
+
 ## [1.13.2] - 2026-12-03
 
 ### Changed

@@ -120,7 +120,8 @@ elif [ -z "$token" ]; then
 fi
 if [ -n "$token" ]; then
   [[ "$token" =~ ^[0-9]{5,}:[A-Za-z0-9_-]{30,}$ ]] || die "That does not look like a bot token (123456789:AA...)"
-  me=$(curl -fsS --max-time 20 "$API_ROOT/bot$token/getMe" 2>/dev/null) || die "Telegram rejected the token (or is unreachable). Check it with @BotFather"
+  # The URL holds the token: pass it on stdin, where ps cannot see it.
+  me=$(printf 'url = "%s/bot%s/getMe"\n' "$API_ROOT" "$token" | curl -fsS --max-time 20 --config - 2>/dev/null) || die "Telegram rejected the token (or is unreachable). Check it with @BotFather"
   username=$(printf '%s' "$me" | sed -n 's/.*"username":"\([^"]*\)".*/\1/p')
   ok "Token works: @${username:-?}"
   tmp=$(mktemp "$STATE_DIR/.env.XXXXXX")

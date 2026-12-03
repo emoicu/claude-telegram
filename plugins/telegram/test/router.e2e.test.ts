@@ -351,6 +351,17 @@ describe.skipIf(!HAS_TMUX)('carrying on after an interrupted turn', () => {
     expect(msg.text).toContain('Message from the Telegram router, not from the user')
   }, 40_000)
 
+  test("a stranger's message does not change where the carry-on request goes", async () => {
+    tg.dm(OWNER, 'marker')
+    tg.dm(STRANGER, 'hi from a stranger')
+    const pid = starts()[0]!.pid
+    await until('both messages at main', () => receivedBy(pid).filter(l => l.update?.message).length >= 2)
+    await killMidTurn()
+    await tg.waitFor(said(/picking up where it left off/), 'carrying-on notice', 20_000)
+    const line = await until('the carry-on request at the new process', () => resumes()[0])
+    expect(JSON.parse(line).resume.chat_id).toBe(String(OWNER))
+  }, 40_000)
+
   test('cut off again soon after carrying on: it does not carry on again', async () => {
     await killMidTurn()
     await tg.waitFor(said(/picking up where it left off/), 'carrying-on notice', 20_000)
@@ -490,6 +501,21 @@ describe.skipIf(!HAS_TMUX)('delivery', () => {
     const texts = (pid: number) => receivedBy(pid).map(l => l.update?.message?.text)
     await until('the message at the new process', () => texts(second.pid).includes('sent while restarting'))
     expect(texts(starts()[0]!.pid)).not.toContain('sent while restarting')
+  }, 45_000)
+
+  test("a stranger's message is not kept for a restarting session", async () => {
+    writeFileSync(join(claudeDir, 'fake-ignore-term'), '')
+    tg.dm(OWNER, '/restart')
+    await tg.waitFor(said(/Restarting this session/), 'restarting notice')
+    await until('the old process to get SIGTERM', () => terms().length === 1)
+    tg.dm(STRANGER, 'stranger while restarting')
+    tg.dm(OWNER, 'owner while restarting')
+    await Bun.sleep(500)
+    rmSync(join(claudeDir, 'fake-ignore-term'))
+    const second = await until('a second start', () => starts()[1], 25_000)
+    const texts = () => receivedBy(second.pid).map(l => l.update?.message?.text)
+    await until('the owner message at the new process', () => texts().includes('owner while restarting'))
+    expect(texts()).not.toContain('stranger while restarting')
   }, 45_000)
 
   test('large updates with multi-byte text arrive whole', async () => {

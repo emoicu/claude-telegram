@@ -51,6 +51,7 @@ import { deliverDue, scheduleDir, scheduledSender } from './lib/schedule.ts'
 import { pollFileSlot } from './lib/polls.ts'
 import { isAlive } from './lib/proc.ts'
 import { isNewer } from './lib/version.ts'
+import { groupSenderAllowed } from './lib/access.ts'
 import { changelogMessage, releasesBetween } from './lib/changelog.ts'
 
 // ---- config ---------------------------------------------------------------
@@ -73,6 +74,8 @@ const t = translator(STATE_DIR)
 const SOCKET = join(STATE_DIR, 'router.sock')
 const SLOTS_FILE = join(ROUTER_DIR, 'slots.json')
 const QUEUE_FILE = join(ROUTER_DIR, 'queue.json')
+/** Updates kept per session while it is not running; more are dropped. */
+const QUEUE_MAX = 200
 const LOG_FILE = join(ROUTER_DIR, 'router.log')
 const OFFSET_FILE = join(ROUTER_DIR, 'offset')
 
@@ -213,23 +216,19 @@ async function notify(slot: Slot, text: string, loud = false, extra: Record<stri
   return id
 }
 
-type Access = { allowFrom: string[]; groups: Record<string, { allowFrom?: string[] }> }
+type Access = { dmPolicy: string; allowFrom: string[]; groups: Record<string, { allowFrom?: string[] }> }
 function loadAccess(): Access {
   try {
     const a = JSON.parse(readFileSync(join(STATE_DIR, 'access.json'), 'utf8'))
-    return { allowFrom: (a.allowFrom ?? []).map(String), groups: a.groups ?? {} }
+    return { dmPolicy: String(a.dmPolicy ?? 'pairing'), allowFrom: (a.allowFrom ?? []).map(String), groups: a.groups ?? {} }
   } catch {
-    return { allowFrom: [], groups: {} }
+    return { dmPolicy: 'pairing', allowFrom: [], groups: {} }
   }
 }
 
-/** May this user wake a topic session in this group? Mirrors server.ts gate(). */
+/** May this user use this group? The same rule as the channel server's gate. */
 function allowedInGroup(chatId: string, userId: string): boolean {
-  const access = loadAccess()
-  const policy = access.groups[chatId]
-  if (!policy) return false
-  const list = policy.allowFrom?.length ? policy.allowFrom : access.allowFrom
-  return list.includes(userId)
+  return groupSenderAllowed(loadAccess(), chatId, userId)
 }
 
 // ---- slots ----------------------------------------------------------------
@@ -271,6 +270,7 @@ type Runtime = {
   startRetried?: boolean // already restarted once for not connecting
   sock?: Socket<SockData>
   queue: unknown[]
+  queueFullLogged?: boolean // said once that the queue is full
   startNotice?: { chat: string; id: number }
   queuedNotice?: boolean
   restart?: Restart // a /restart in progress
@@ -673,7 +673,7 @@ function loadQueue(): void {
     const all = JSON.parse(readFileSync(QUEUE_FILE, 'utf8')) as Record<string, unknown[]>
     for (const [name, updates] of Object.entries(all)) {
       if (!slots.has(name) || !Array.isArray(updates)) continue
-      runtime(name).queue.push(...updates)
+      runtime(name).queue.push(...updates.slice(0, QUEUE_MAX))
       log(`${name}: ${updates.length} queued update(s) restored`)
     }
   } catch (err) {
@@ -685,13 +685,24 @@ function deliver(slot: Slot, update: unknown): void {
   const r = runtime(slot.name)
   slot.lastActive = Date.now()
   // Where main's carry-on request goes: the direct message chat it last heard from.
+  // Only someone on the allowlist counts: a stranger's message must not
+  // redirect where that request goes.
   const chat = (update as { message?: { chat?: { id?: number; type?: string } } }).message?.chat
-  if (chat?.type === 'private' && chat.id != null) slot.lastChat = String(chat.id)
+  const stranger = chat?.type === 'private' && chat.id != null && !loadAccess().allowFrom.includes(String(chat.id))
+  if (chat?.type === 'private' && chat.id != null && !stranger) slot.lastChat = String(chat.id)
   dirty = true
   // A session on its way out (/restart, idle stop, update) would take the
   // update with it: keep it for the next process, started once this one exits.
   if (r.sock && !r.stopping) send(r.sock, { update })
   else {
+    // Queue only what the session would act on (a stranger is heard only in
+    // pairing mode, to get a code), and only so much of it.
+    if (stranger && loadAccess().dmPolicy !== 'pairing') return
+    if (r.queue.length >= QUEUE_MAX) {
+      if (!r.queueFullLogged) log(`${slot.name}: ${QUEUE_MAX} updates already wait, dropping more until it is back`)
+      r.queueFullLogged = true
+      return
+    }
     r.queue.push(update)
     saveQueue()
   }
@@ -778,6 +789,7 @@ async function onHello(sock: Socket<SockData>, name: string, plugin?: string, ca
   r.startRetried = false
   if (r.queue.length) {
     for (const u of r.queue.splice(0)) send(sock, { update: u })
+    r.queueFullLogged = false
     saveQueue()
   }
   if (r.restart?.relaunched) {

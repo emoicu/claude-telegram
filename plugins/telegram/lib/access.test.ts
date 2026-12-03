@@ -4,6 +4,7 @@ import {
   decideInbound,
   defaultAccess,
   type InboundInfo,
+  groupSenderAllowed,
   isAllowedChat,
   isMentionedIn,
   isSendablePath,
@@ -105,6 +106,7 @@ describe('decideInbound: direct messages', () => {
 describe('decideInbound: groups', () => {
   const withGroup = (policy: Partial<Access['groups'][string]> = {}): Access => ({
     ...defaultAccess(),
+    allowFrom: ['1'],
     groups: { '-100': { requireMention: true, allowFrom: [], ...policy } },
   })
   test('unlisted groups are dropped and reported', () => {
@@ -124,8 +126,31 @@ describe('decideInbound: groups', () => {
     expect(decideInbound(a, group('-100', '1'), NOW).result.action).toBe('deliver')
     expect(decideInbound(a, group('-100', '2'), NOW).result.action).toBe('drop')
   })
+  test('a group without its own list hears the people of the global allowFrom only', () => {
+    const a = withGroup({ requireMention: false })
+    expect(decideInbound(a, group('-100', '1'), NOW).result.action).toBe('deliver')
+    expect(decideInbound(a, group('-100', '2'), NOW).result.action).toBe('drop')
+  })
+  test('a group with its own list hears those people and the global allowFrom', () => {
+    const a = withGroup({ requireMention: false, allowFrom: ['3'] })
+    expect(decideInbound(a, group('-100', '3'), NOW).result.action).toBe('deliver')
+    expect(decideInbound(a, group('-100', '1'), NOW).result.action).toBe('deliver')
+    expect(decideInbound(a, group('-100', '4'), NOW).result.action).toBe('drop')
+  })
   test('other chat types are dropped', () => {
     expect(decideInbound(defaultAccess(), { senderId: '1', chatType: 'channel', mentioned: () => true }, NOW).result.action).toBe('drop')
+  })
+})
+
+describe('groupSenderAllowed', () => {
+  test('the global allowFrom plus the group list; unlisted groups nobody', () => {
+    const a = { allowFrom: ['1'], groups: { '-100': { allowFrom: [] }, '-200': { allowFrom: ['2'] } } }
+    expect(groupSenderAllowed(a, '-100', '1')).toBe(true)
+    expect(groupSenderAllowed(a, '-100', '2')).toBe(false)
+    expect(groupSenderAllowed(a, '-200', '2')).toBe(true)
+    expect(groupSenderAllowed(a, '-200', '1')).toBe(true)
+    expect(groupSenderAllowed(a, '-200', '3')).toBe(false)
+    expect(groupSenderAllowed(a, '-300', '1')).toBe(false)
   })
 })
 

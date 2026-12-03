@@ -22,14 +22,9 @@ export function checkAccess(a: Access, groupTitles: Record<string, string | unde
   if (pending) out.push(warn(t('doctorPending', { n: pending })))
   for (const [id, g] of Object.entries(a.groups)) {
     const name = groupTitles[id] ? `"${groupTitles[id]}"` : id
-    if (!g.allowFrom?.length && g.requireMention === false) {
-      out.push(warn(t('doctorGroupOpen', { name })))
-    } else if (!g.allowFrom?.length) {
-      out.push(warn(t('doctorGroupMention', { name })))
-    } else {
-      const mention = g.requireMention === false ? '' : t('doctorGroupMentionRequired')
-      out.push(ok(t('doctorGroupOk', { name, n: g.allowFrom.length, mention })))
-    }
+    const mention = g.requireMention === false ? '' : t('doctorGroupMentionRequired')
+    if (!g.allowFrom?.length) out.push(ok(t('doctorGroupGlobal', { name, n: users, mention })))
+    else out.push(ok(t('doctorGroupOk', { name, n: g.allowFrom.length, mention })))
   }
   return out
 }

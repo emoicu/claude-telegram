@@ -79,25 +79,36 @@ group('findPending', () => {
     expect(findPending(list, 'Bash', '{"command":"ls"}', 10)?.at).toBe(1)
     expect(findPending(list, 'Bash', '{"command":"npm ru…', 10)?.at).toBe(2)
   })
-  test('falls back to the only fresh prompt of that tool', () => {
+  test("matches Claude Code's { \"key\": value } preview, with stretches cut out", () => {
+    const list: PendingPrompt[] = []
+    const long = `echo ${'a'.repeat(5000)} done`
+    addPending(list, prompt({ at: 1, input: JSON.stringify({ command: long, description: 'Say it' }) }), 1)
+    addPending(list, prompt({ at: 2, input: JSON.stringify({ command: 'git status', description: 'Show “status”' }) }), 2)
+    const cut = `{ "command": "echo ${'a'.repeat(1990)}⋯ 1525 code points elided ⋯${'a'.repeat(1490)} done", "description": "Say it" }`
+    expect(findPending(list, 'Bash', cut, 10)?.at).toBe(1)
+    // Look-alike quotes shown as "·", runs of spaces squeezed.
+    expect(findPending(list, 'Bash', '{ "command": "git status", "description": "Show ·status·" }', 10)?.at).toBe(2)
+    expect(findPending(list, 'Bash', '{ "command": "git status --short", "description": "Show ·status·" }', 10)).toBeUndefined()
+  })
+  test('never guesses: the only prompt of that tool is not taken when the preview differs', () => {
     const list = addPending([], prompt({ at: 5 }), 5)
-    expect(findPending(list, 'Bash', 'npm run test', 10)?.at).toBe(5)
+    expect(findPending(list, 'Bash', '{ "command": "rm -rf build" }', 10)).toBeUndefined()
+    expect(findPending(list, 'Bash', '{ "command": "npm run test" }', 10)?.at).toBe(5)
     expect(findPending(list, 'Write', 'x', 10)).toBeUndefined()
   })
-  test('answered prompts are never matched again, not even by the fallback', () => {
+  test('answered prompts are never matched again', () => {
     const list = addPending([], prompt({ at: 5 }), 5)
     const p = findPending(list, 'Bash', '{"command":"npm run test"}', 10)!
     markAnswered(list, p, 11)
     expect(list[0]!.answered).toBe(11)
     expect(findPending(list, 'Bash', '{"command":"npm run test"}', 12)).toBeUndefined()
-    expect(findPending(list, 'Bash', 'formatted differently', 12)).toBeUndefined()
-    // A new prompt for the same tool is the only candidate left.
+    expect(findPending(list, 'Bash', '{ "command": "npm run test" }', 12)).toBeUndefined()
     addPending(list, prompt({ at: 20, input: '{"command":"ls"}' }), 20)
-    expect(findPending(list, 'Bash', 'formatted differently', 21)?.at).toBe(20)
+    expect(findPending(list, 'Bash', '{ "command": "ls" }', 21)?.at).toBe(20)
     // The mark survives the store.
     const file = join(mkdtempSync(join(tmpdir(), 'remember-test-')), 'pending-main.json')
     saveList(file, list)
-    expect(findPending(loadList<PendingPrompt>(file), 'Bash', 'npm run test', 22)?.at).toBe(20)
+    expect(findPending(loadList<PendingPrompt>(file), 'Bash', '{ "command": "ls" }', 22)?.at).toBe(20)
   })
   test('markAnswered ignores a prompt that is not in the list', () => {
     const list = addPending([], prompt({ at: 5 }), 5)

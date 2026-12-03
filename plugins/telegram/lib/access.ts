@@ -151,14 +151,29 @@ export function decideInbound(
     const groupId = msg.chatId ?? ''
     const policy = access.groups[groupId]
     if (!policy) return done({ action: 'drop' }, { unlistedGroup: groupId })
-    const groupAllowFrom = policy.allowFrom ?? []
     const requireMention = policy.requireMention ?? true
-    if (groupAllowFrom.length > 0 && !groupAllowFrom.includes(senderId)) return done({ action: 'drop' })
+    if (!groupSenderAllowed(access, groupId, senderId)) return done({ action: 'drop' })
     if (requireMention && !msg.mentioned(access.mentionPatterns)) return done({ action: 'drop' })
     return done({ action: 'deliver', access })
   }
 
   return done({ action: 'drop' })
+}
+
+/**
+ * May this sender use this allowlisted group (talk to Claude, press its
+ * buttons, wake its topic sessions)? The people in the global allowFrom, plus
+ * those in the group's own allowFrom. The inbound gate, the button gate and
+ * the router all ask this.
+ */
+export function groupSenderAllowed(
+  access: { allowFrom: string[]; groups: Record<string, { allowFrom?: string[] } | undefined> },
+  groupId: string,
+  senderId: string,
+): boolean {
+  const policy = access.groups[groupId]
+  if (!policy) return false
+  return access.allowFrom.includes(senderId) || (policy.allowFrom ?? []).includes(senderId)
 }
 
 export type MentionInfo = {

@@ -68,7 +68,10 @@ function rememberPrompt(details: { tool_name: string; input_preview: string } | 
     const pendingPath = pendingFile(STATE_DIR, SLOT)
     const pending = loadList<PendingPrompt>(pendingPath)
     const prompt = findPending(pending, details.tool_name, details.input_preview, now)
-    if (!prompt) return undefined
+    if (!prompt) {
+      if (remember) log.warn(`always allow: no recorded ${details.tool_name} prompt matches the request, allowed once`)
+      return undefined
+    }
     // Answered: a later prompt's "Always allow" must not fall back to this one.
     saveList(pendingPath, markAnswered(pending, prompt, now))
     if (!remember) return undefined

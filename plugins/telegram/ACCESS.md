@@ -51,7 +51,7 @@ Groups are off by default. Opt each one in individually.
 
 Supergroup IDs are negative numbers with a `-100` prefix, e.g. `-1001654782309`. They're not shown in the Telegram UI. To find one, either add [@RawDataBot](https://t.me/RawDataBot) to the group temporarily (it dumps a JSON blob including the chat ID), or add your bot and run `/telegram:access` to see recent dropped-from groups.
 
-With the default `requireMention: true`, the bot responds only when @mentioned or replied to. Pass `--no-mention` to process every message, or `--allow id1,id2` to restrict which members can trigger it.
+Only the people in the direct-message `allowFrom`, plus those in `--allow id1,id2`, can talk to Claude in the group and press its buttons. Other members are ignored. With the default `requireMention: true`, the bot responds only when @mentioned or replied to; pass `--no-mention` to process every message from the allowed people. A topic session (router mode) hears every message in its own topic, mention or not.
 
 ```
 /telegram:access group add -1001654782309 --no-mention
@@ -124,7 +124,7 @@ Configure outbound behavior with `/telegram:access set <key> <value>`.
       // true: respond only to @mentions and replies.
       // false also requires disabling privacy mode via BotFather.
       "requireMention": true,
-      // Restrict triggers to these senders. Empty = any member (subject to requireMention).
+      // Who may trigger it besides the people in the top-level allowFrom.
       "allowFrom": []
     }
   },

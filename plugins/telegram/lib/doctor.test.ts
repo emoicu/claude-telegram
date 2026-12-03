@@ -17,17 +17,18 @@ describe('checkAccess', () => {
     const a = { ...defaultAccess(), dmPolicy: 'allowlist' as const, allowFrom: ['1'], groups: { '-100': { requireMention: true, allowFrom: ['1'] } } }
     expect(checkAccess(a, { '-100': 'Team' }).map(c => c.level)).toEqual(['ok', 'ok'])
   })
-  test('flags open groups, pairing mode and waiting codes', () => {
+  test('flags pairing mode and waiting codes; a group without a list is limited to the allowlist', () => {
     const a = {
       ...defaultAccess(),
       allowFrom: ['1'],
       pending: { abc123: { senderId: '9', chatId: '9', createdAt: 0, expiresAt: 1, replies: 1 } },
       groups: { '-100': { requireMention: false, allowFrom: [] }, '-200': { requireMention: true, allowFrom: [] } },
     }
-    const texts = checkAccess(a, { '-100': 'Jack & Claude' }).filter(c => c.level === 'warn').map(c => c.text)
-    expect(texts).toHaveLength(4)
-    expect(texts.join('\n')).toContain('"Jack & Claude": every member can talk to Claude, without even mentioning')
-    expect(texts.join('\n')).toContain('-200: every member can talk to Claude by mentioning')
+    const checks = checkAccess(a, { '-100': 'Jack & Claude' })
+    expect(checks.filter(c => c.level === 'warn')).toHaveLength(2)
+    const texts = checks.map(c => c.text).join('\n')
+    expect(texts).toContain('Group "Jack & Claude": only the 1 person allowed in direct messages\n')
+    expect(texts).toContain('Group -200: only the 1 person allowed in direct messages, mention required')
   })
 })
 

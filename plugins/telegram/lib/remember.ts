@@ -107,22 +107,66 @@ export function addPending(list: PendingPrompt[], p: PendingPrompt, now: number)
   return list
 }
 
+/** Claude Code's mark for a stretch cut out of a long preview: "⋯ 3 code points elided ⋯". */
+const ELIDED = /⋯[^⋯]*⋯/g
+
 /**
- * The prompt a relayed permission request belongs to. The relay carries the
- * tool name and an input preview (a possibly shortened JSON of the input);
- * the newest record whose input starts with that preview wins. Prompts
- * already answered (see markAnswered) are left out.
+ * Compare previews loosely: Claude Code swaps some characters (look-alike
+ * quotes, invisible ones) for "·" or a space and squeezes runs of spaces.
+ * Anything but printable ASCII becomes one "·".
+ */
+const loose = (s: string): string => Array.from(s, c => (c >= '!' && c <= '~' ? c : '·')).join('').replace(/·{2,}/g, '·')
+
+/**
+ * How Claude Code (2.1.3xx) shows an object input in a relayed permission
+ * request: `{ "key": <JSON of the value>, ... }`.
+ */
+function previewForm(input: string): string | undefined {
+  try {
+    const v: unknown = JSON.parse(input)
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined
+    return `{ ${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${JSON.stringify(x)}`).join(', ')} }`
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Is `preview` (from a relayed permission request) a view of `input` (the
+ * JSON the hook recorded)? Either a plain JSON prefix, or Claude Code's
+ * `{ "key": value }` form, maybe with stretches cut out of the middle.
+ */
+export function previewMatches(input: string, preview: string): boolean {
+  if (input === preview) return true
+  const head = preview.replace(/(…|\.\.\.)$/, '')
+  if (head.length > 0 && input.startsWith(head)) return true
+  const form = previewForm(input)
+  if (form === undefined) return false
+  const shown = loose(form)
+  const parts = preview.split(ELIDED).map(loose)
+  if (parts.length === 1) return shown === parts[0]
+  if (!shown.startsWith(parts[0]!)) return false
+  let at = parts[0]!.length
+  for (const part of parts.slice(1)) {
+    const i = shown.indexOf(part, at)
+    if (i < 0) return false
+    at = i + part.length
+  }
+  return true
+}
+
+/**
+ * The prompt a relayed permission request belongs to: the newest unanswered
+ * record (see markAnswered) for that tool whose input matches the preview.
+ * Nothing is guessed: no match, and "Always allow" allows just this once.
  */
 export function findPending(list: PendingPrompt[], tool: string, preview: string, now: number): PendingPrompt | undefined {
-  const head = preview.replace(/(…|\.\.\.)$/, '')
   const fresh = list.filter(p => p.tool === tool && !p.answered && now - p.at < PENDING_TTL_MS)
   for (let i = fresh.length - 1; i >= 0; i--) {
     const p = fresh[i]!
-    if (p.input === preview || (head.length > 0 && p.input.startsWith(head))) return p
+    if (previewMatches(p.input, preview)) return p
   }
-  // Previews may be formatted differently from JSON.stringify; with a
-  // single fresh candidate for the tool, that is the one.
-  return fresh.length === 1 ? fresh[0] : undefined
+  return undefined
 }
 
 /**

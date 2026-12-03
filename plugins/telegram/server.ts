@@ -39,7 +39,7 @@ import { envDuration, Holds } from './lib/holds.ts'
 import { addPoll, describeAnswer, MAX_POLL_OPTIONS, type PollRecord } from './lib/polls.ts'
 import { bare, DEFAULT_LABELS, mergeShortcuts, PAUSE_REACTION, QUICK_FIRST, type Shortcut } from './lib/shortcuts.ts'
 import { type Key, LANGUAGES, languageFile, normalizeLang, translate } from './lib/i18n.ts'
-import {type GateResult, isAllowedChat, isMentionedIn, 
+import {type GateResult, groupSenderAllowed, isAllowedChat, isMentionedIn, 
 } from './lib/access.ts'
 
 import {API_ROOT, channelMode, ENV_FILE, ignored, INBOX_DIR, log, PID_FILE, ROUTER_SOCKET, routed, SLOT,
@@ -1094,7 +1094,14 @@ function helpText(): string {
 }
 
 bot.command('help', async ctx => {
-  if (!dmCommandGate(ctx)) return
+  const gated = dmCommandGate(ctx)
+  if (!gated) return
+  // LOCAL PATCH: the guide lists what this install has turned on; someone
+  // not paired yet gets the /start text (how to pair) instead.
+  if (ctx.chat?.type === 'private' && !gated.access.allowFrom.includes(gated.senderId)) {
+    await sayRich(chatOf(ctx), mdSpaced(t('start').split('\n\n')))
+    return
+  }
   const text = helpText()
   try {
     await sendRich(String(ctx.chat!.id), text)
@@ -2306,7 +2313,7 @@ bot.on('message_reaction', async ctx => {
   const access = loadAccess()
   const allowed = r.chat.type === 'private'
     ? access.allowFrom.includes(sender)
-    : TOPIC_CHAT === chat && (access.groups[chat]?.allowFrom?.length ? access.groups[chat]!.allowFrom! : access.allowFrom).includes(sender)
+    : TOPIC_CHAT === chat && groupSenderAllowed(access, chat, sender)
   if (!allowed) return
   const emojis = (list: typeof r.old_reaction) => list.filter(x => x.type === 'emoji').map(x => (x as { emoji: string }).emoji)
   const before = new Set(emojis(r.old_reaction))

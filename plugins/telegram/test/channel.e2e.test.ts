@@ -202,6 +202,45 @@ describe('replies in groups', () => {
   })
 })
 
+describe('who is heard in a group', () => {
+  test('a group without its own list hears the people of the global allowlist only', async () => {
+    await boot({ ...allowlist, groups: { [String(GROUP)]: { requireMention: false, allowFrom: [] } } })
+    tg.group(GROUP, MEMBER, 'from a member')
+    tg.group(GROUP, OWNER, 'from the owner')
+    await ch.waitNotification('notifications/claude/channel', p => p.content === 'from the owner')
+    await Bun.sleep(300)
+    expect(ch.notifications.some(n => n.params?.content === 'from a member')).toBe(false)
+  })
+
+  test('a topic session hears a plain message in its topic without a mention', async () => {
+    const router = fakeRouter()
+    try {
+      await boot(
+        { ...allowlist, groups: { [String(GROUP)]: { requireMention: true, allowFrom: [String(OWNER)] } } },
+        { TELEGRAM_ROUTER_SOCKET: router.path, TELEGRAM_SLOT: 'topic-7', TELEGRAM_TOPIC_CHAT: String(GROUP), TELEGRAM_TOPIC_THREAD: '7' },
+      )
+      const sock = await router.socket
+      const chat = { id: GROUP, type: 'supergroup', title: 'G', is_forum: true }
+      // Telegram makes a plain message in a topic a reply to the topic's opening message.
+      const opening = { message_id: 7, date: 0, chat, from: { id: OWNER, is_bot: false, first_name: 'O' }, forum_topic_created: { name: 'T', icon_color: 0 } }
+      const message = {
+        message_id: 70,
+        date: Math.floor(Date.now() / 1000),
+        chat,
+        from: { id: OWNER, is_bot: false, first_name: 'Owner' },
+        is_topic_message: true,
+        message_thread_id: 7,
+        reply_to_message: opening,
+        text: 'no mention here',
+      }
+      sock.write(`${JSON.stringify({ update: { update_id: 1, message } })}\n`)
+      await ch.waitNotification('notifications/claude/channel', p => p.content === 'no mention here')
+    } finally {
+      router.stop()
+    }
+  })
+})
+
 describe('other kinds of message', () => {
   test('a location, a contact and a rich message arrive as text; a service message does not', async () => {
     await boot(allowlist, { TELEGRAM_BURST_MS: '0' })
@@ -762,13 +801,13 @@ describe('retries', () => {
 })
 
 describe('/doctor', () => {
-  test('reports the setup and flags an open group', async () => {
+  test('reports the setup and who can use a group', async () => {
     await boot({ ...allowlist, groups: { '-100123': { requireMention: false, allowFrom: [] } } })
     tg.dm(OWNER, '/doctor', { entities: [{ type: 'bot_command', offset: 0, length: 7 }] })
     const msg = await tg.waitFor(c => said(c, /Doctor/), 'doctor report')
     expect(msg.method).toBe('sendRichMessage')
     expect(textOf(msg)).toContain('Bot @test_bot')
-    expect(textOf(msg)).toContain('**Needs attention**\n\n\u2800\n\n- ⚠️ Group -100123: every member can talk to Claude, without even mentioning the bot')
+    expect(textOf(msg)).toContain('- ✅ Group -100123: only the 1 person allowed in direct messages\n')
     expect(textOf(msg)).toContain('- ✅ .env (bot token) is private')
   })
 
@@ -825,6 +864,16 @@ describe('/language', () => {
 
 describe('command answers', () => {
   const command = (user: number, text: string) => tg.dm(user, text, { entities: [{ type: 'bot_command', offset: 0, length: text.length }] })
+
+  test('/help shows the guide to paired users only; someone not paired gets the /start text', async () => {
+    await boot({ ...allowlist, dmPolicy: 'pairing' })
+    command(STRANGER, '/help')
+    const toStranger = await tg.waitFor(c => /^send/.test(c.method) && String(c.body.chat_id) === String(STRANGER), 'answer to the stranger')
+    expect(textOf(toStranger)).toContain('Pairing')
+    command(OWNER, '/help')
+    const guide = await tg.waitFor(c => /^send/.test(c.method) && String(c.body.chat_id) === String(OWNER), 'guide')
+    expect(textOf(guide)).not.toBe(textOf(toStranger))
+  })
 
   test('are rich messages, and plain text when Telegram rejects rich ones', async () => {
     await boot(allowlist)

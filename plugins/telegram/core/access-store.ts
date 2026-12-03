@@ -7,7 +7,7 @@ import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
 import { join } from 'node:path'
 import type { Bot, Context } from 'grammy'
 import {
-  type Access, decideInbound, defaultAccess, type GateResult, isAllowedChat, isSendablePath, parseAccess, pruneExpired,
+  type Access, decideInbound, defaultAccess, type GateResult, groupSenderAllowed, isAllowedChat, isSendablePath, parseAccess, pruneExpired,
 } from '../lib/access.ts'
 import { ACCESS_FILE, APPROVED_DIR, ignored, log, STATE_DIR, STATIC, t, TOPIC_CHAT } from './config.ts'
 
@@ -100,7 +100,10 @@ export function gate(ctx: Context, isMentioned: (ctx: Context, patterns?: string
       senderId: ctx.from ? String(ctx.from.id) : undefined,
       chatId: ctx.chat ? String(ctx.chat.id) : undefined,
       chatType: ctx.chat?.type,
-      mentioned: patterns => isMentioned(ctx, patterns),
+      // LOCAL PATCH: a topic session hears every message in its own topic.
+      // Telegram makes a plain message there a reply to the topic's opening
+      // message, so "replied to the bot" never counts as a mention.
+      mentioned: patterns => (!!TOPIC_CHAT && String(ctx.chat?.id) === TOPIC_CHAT) || isMentioned(ctx, patterns),
     },
     Date.now(),
     () => randomBytes(3).toString('hex'), // 6 hex chars
@@ -115,11 +118,8 @@ export function dmCommandGate(ctx: Context): { access: Access; senderId: string 
   // LOCAL PATCH: a topic session also takes commands from its own topic.
   if (ctx.chat?.type !== 'private' && TOPIC_CHAT && String(ctx.chat?.id) === TOPIC_CHAT && ctx.from) {
     const access = loadAccess()
-    const policy = access.groups[TOPIC_CHAT]
-    if (!policy) return null
     const senderId = String(ctx.from.id)
-    const allowed = policy.allowFrom?.length ? policy.allowFrom : access.allowFrom
-    return allowed.includes(senderId) ? { access, senderId } : null
+    return groupSenderAllowed(access, TOPIC_CHAT, senderId) ? { access, senderId } : null
   }
   if (ctx.chat?.type !== 'private') return null
   if (!ctx.from) return null
@@ -134,9 +134,8 @@ export function dmCommandGate(ctx: Context): { access: Access; senderId: string 
 
 /**
  * Who may press the bot's own buttons (Stop, quick replies) in this chat: in
- * a private chat a user in allowFrom; in an allowlisted group anyone the
- * inbound gate lets talk there (the group's allowFrom, or every member when
- * it has none) and anyone in the global allowFrom.
+ * a private chat a user in allowFrom; in an allowlisted group whoever may
+ * talk there (see groupSenderAllowed).
  */
 export function buttonGate(ctx: Context): { access: Access; senderId: string } | null {
   if (!ctx.from || !ctx.chat) return null
@@ -145,11 +144,7 @@ export function buttonGate(ctx: Context): { access: Access; senderId: string } |
   const senderId = String(ctx.from.id)
   if (ctx.chat.type === 'private') return access.allowFrom.includes(senderId) ? { access, senderId } : null
   if (ctx.chat.type !== 'group' && ctx.chat.type !== 'supergroup') return null
-  const policy = access.groups[String(ctx.chat.id)]
-  if (!policy) return null
-  const groupAllow = policy.allowFrom ?? []
-  const allowed = access.allowFrom.includes(senderId) || groupAllow.length === 0 || groupAllow.includes(senderId)
-  return allowed ? { access, senderId } : null
+  return groupSenderAllowed(access, String(ctx.chat.id), senderId) ? { access, senderId } : null
 }
 
 // The /telegram:access skill drops a file at approved/<senderId> when it pairs

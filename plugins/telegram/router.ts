@@ -76,6 +76,8 @@ const SLOTS_FILE = join(ROUTER_DIR, 'slots.json')
 const QUEUE_FILE = join(ROUTER_DIR, 'queue.json')
 /** Updates kept per session while it is not running; more are dropped. */
 const QUEUE_MAX = 200
+/** Of those, at most this many from strangers (pairing mode, one each). */
+const STRANGERS_MAX = 20
 const LOG_FILE = join(ROUTER_DIR, 'router.log')
 const OFFSET_FILE = join(ROUTER_DIR, 'offset')
 
@@ -271,6 +273,8 @@ type Runtime = {
   sock?: Socket<SockData>
   queue: unknown[]
   queueFullLogged?: boolean // said once that the queue is full
+  queueFullTold: Set<string> // chats told their message was dropped for a full queue
+  queuedStrangers: Set<string> // strangers with a message in the queue (pairing mode)
   startNotice?: { chat: string; id: number }
   queuedNotice?: boolean
   restart?: Restart // a /restart in progress
@@ -301,7 +305,7 @@ let dirty = false
 function runtime(name: string): Runtime {
   let r = rt.get(name)
   if (!r) {
-    r = { startedAt: 0, quickExits: 0, queue: [] }
+    r = { startedAt: 0, quickExits: 0, queue: [], queueFullTold: new Set(), queuedStrangers: new Set() }
     rt.set(name, r)
   }
   return r
@@ -673,8 +677,9 @@ function loadQueue(): void {
     const all = JSON.parse(readFileSync(QUEUE_FILE, 'utf8')) as Record<string, unknown[]>
     for (const [name, updates] of Object.entries(all)) {
       if (!slots.has(name) || !Array.isArray(updates)) continue
-      runtime(name).queue.push(...updates.slice(0, QUEUE_MAX))
-      log(`${name}: ${updates.length} queued update(s) restored`)
+      const kept = updates.slice(0, QUEUE_MAX)
+      runtime(name).queue.push(...kept)
+      log(`${name}: ${kept.length} queued update(s) restored${kept.length < updates.length ? `, ${updates.length - kept.length} over the limit dropped` : ''}`)
     }
   } catch (err) {
     ignored('restore queue.json', err)
@@ -695,17 +700,63 @@ function deliver(slot: Slot, update: unknown): void {
   // update with it: keep it for the next process, started once this one exits.
   if (r.sock && !r.stopping) send(r.sock, { update })
   else {
-    // Queue only what the session would act on (a stranger is heard only in
-    // pairing mode, to get a code), and only so much of it.
-    if (stranger && loadAccess().dmPolicy !== 'pairing') return
-    if (r.queue.length >= QUEUE_MAX) {
+    // Queue only what the session would act on, and only so much of it.
+    const kind = queueKind(update, loadAccess(), r)
+    if (kind === 'drop') return
+    if (kind === 'stranger') {
+      if (r.queuedStrangers.size >= STRANGERS_MAX) return
+      r.queuedStrangers.add(senderOf(update).userId!)
+    } else if (r.queue.length >= QUEUE_MAX) {
       if (!r.queueFullLogged) log(`${slot.name}: ${QUEUE_MAX} updates already wait, dropping more until it is back`)
       r.queueFullLogged = true
+      void tellQueueFull(slot, r, update)
       return
     }
     r.queue.push(update)
     saveQueue()
   }
+}
+
+/** Who sent an update, and in which chat (a poll vote names no chat). */
+function senderOf(u: any): { chatId?: string; chatType?: string; userId?: string } {
+  const m = u.message ?? u.edited_message
+  const chat = m?.chat ?? u.callback_query?.message?.chat ?? u.message_reaction?.chat ?? u.stopped_message_generation?.chat
+  const from = m?.from ?? u.callback_query?.from ?? u.message_reaction?.user ?? u.poll_answer?.user ?? u.stopped_message_generation?.from
+  return {
+    chatId: chat?.id != null ? String(chat.id) : undefined,
+    chatType: chat?.type,
+    userId: from?.id != null ? String(from.id) : undefined,
+  }
+}
+
+/**
+ * Should a session that is not running get this update later? "keep": from
+ * someone who may use that chat (the same rules as the channel server's
+ * gate). "stranger": a new direct message from someone not paired, kept in
+ * pairing mode so they get a code; one per person. "drop": anything else.
+ */
+function queueKind(u: any, access: Access, r: Runtime): 'keep' | 'stranger' | 'drop' {
+  const { chatId, chatType, userId } = senderOf(u)
+  if (u.poll_answer) return 'keep' // the voter was checked before (mayWake)
+  if (!chatId || !userId) return 'drop'
+  if (chatType !== 'private') return groupSenderAllowed(access, chatId, userId) ? 'keep' : 'drop'
+  if (access.allowFrom.includes(userId)) return 'keep'
+  if (access.dmPolicy !== 'pairing' || !u.message || r.queuedStrangers.has(userId)) return 'drop'
+  return 'stranger'
+}
+
+/** A message from someone allowed was dropped because the queue is full: say so, once per chat until it drains. */
+async function tellQueueFull(slot: Slot, r: Runtime, u: any): Promise<void> {
+  const m = u.message
+  const chat_id = m?.chat?.id != null ? String(m.chat.id) : undefined
+  if (!chat_id || r.queueFullTold.has(chat_id)) return
+  r.queueFullTold.add(chat_id)
+  await api('sendMessage', {
+    chat_id,
+    text: t('routerQueueFull'),
+    ...(m.is_topic_message && m.message_thread_id ? { message_thread_id: m.message_thread_id } : {}),
+    reply_parameters: { message_id: m.message_id, allow_sending_without_reply: true },
+  }).catch(err => log(`${slot.name}: queue-full notice failed: ${err}`))
 }
 
 /** Claude may be idle or asleep for a while: a turn cut off this soon again is not resumed. */
@@ -790,6 +841,8 @@ async function onHello(sock: Socket<SockData>, name: string, plugin?: string, ca
   if (r.queue.length) {
     for (const u of r.queue.splice(0)) send(sock, { update: u })
     r.queueFullLogged = false
+    r.queueFullTold.clear()
+    r.queuedStrangers.clear()
     saveQueue()
   }
   if (r.restart?.relaunched) {

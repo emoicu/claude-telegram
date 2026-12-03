@@ -2,9 +2,26 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.14.1] - 2026-12-03
+
+Fixes from a second outside review, of 1.14.0.
+
+### Fixed
+
+- The router keeps updates for a session that is not running only from people who may use that chat, checked the same way as the channel server does, for every kind of update: edits, reactions and messages in plain groups from others are no longer kept. In pairing mode a stranger gets one new message kept (enough for a code), and at most 20 strangers in all, apart from the 200 updates kept for everyone else. When those 200 are full, a dropped message is answered with "send it again in a minute" instead of being lost silently.
+- **Always allow** compares previews character by character again: only the characters Claude Code really swaps (look-alikes shown as "·", invisible ones as a space) are allowed to differ, so two commands that differ only in Chinese or other non-ASCII text are no longer taken for one. When several recorded prompts match and they would remember different things, the call is allowed once.
+- Poll votes in a group follow the group rule of 1.14.0 (the global allowlist plus the group's list), and so do the buttons of a question Claude asks in a group; a group member can answer only a question asked in that group.
+- The router's log names how many queued updates it restored and how many were over the limit.
+
+### Changed
+
+- `/doctor` says that the people in the direct-message allowlist can use a group with its own list too; the channel server logs, at start, each group that has no list of its own (see the upgrade note of 1.14.0).
+
 ## [1.14.0] - 2026-12-03
 
 Fixes from an outside code review.
+
+> **Upgrade note.** A group added without `--allow` used to let every member talk to Claude. From 1.14.0 on, only the people in the direct-message allowlist can use it, and other members are ignored without a reply. To let others in, add them: `/telegram:access group add <id> --allow <ids>`. There is no "everyone" setting any more.
 
 ### Changed
 

@@ -90,6 +90,27 @@ group('findPending', () => {
     expect(findPending(list, 'Bash', '{ "command": "git status", "description": "Show ·status·" }', 10)?.at).toBe(2)
     expect(findPending(list, 'Bash', '{ "command": "git status --short", "description": "Show ·status·" }', 10)).toBeUndefined()
   })
+  test('Chinese and other non-ASCII text must match exactly', () => {
+    const list = addPending([], prompt({ at: 1, input: JSON.stringify({ command: 'rm -rf ~/文档' }) }), 1)
+    expect(findPending(list, 'Bash', '{ "command": "rm -rf ~/项目" }', 10)).toBeUndefined()
+    expect(findPending(list, 'Bash', '{ "command": "rm -rf ~/" }', 10)).toBeUndefined()
+    expect(findPending(list, 'Bash', '{ "command": "rm -rf ~/文档" }', 10)?.at).toBe(1)
+    const echo = addPending([], prompt({ at: 2, input: JSON.stringify({ command: 'echo 你好 > a.txt' }) }), 2)
+    expect(findPending(echo, 'Bash', '{ "command": "echo 再见 > a.txt" }', 10)).toBeUndefined()
+  })
+  test('matches that would remember different things are not guessed between', () => {
+    const list: PendingPrompt[] = []
+    const cmd = (mid: string) => JSON.stringify({ command: `echo ${'a'.repeat(2500)}${mid}${'b'.repeat(2500)}` })
+    addPending(list, prompt({ at: 1, input: cmd('one'), suggestions: [] }), 1)
+    addPending(list, prompt({ at: 2, input: cmd('two'), suggestions: [] }), 2)
+    const cut = `{ "command": "echo ${'a'.repeat(1990)}⋯ 1020 code points elided ⋯${'b'.repeat(1499)}" }`
+    expect(findPending(list, 'Bash', cut, 10)).toBeUndefined()
+    // The same call twice remembers the same thing: the newest is taken.
+    const same: PendingPrompt[] = []
+    addPending(same, prompt({ at: 3, input: cmd('one'), suggestions: [] }), 3)
+    addPending(same, prompt({ at: 4, input: cmd('one'), suggestions: [] }), 4)
+    expect(findPending(same, 'Bash', cut, 10)?.at).toBe(4)
+  })
   test('never guesses: the only prompt of that tool is not taken when the preview differs', () => {
     const list = addPending([], prompt({ at: 5 }), 5)
     expect(findPending(list, 'Bash', '{ "command": "rm -rf build" }', 10)).toBeUndefined()

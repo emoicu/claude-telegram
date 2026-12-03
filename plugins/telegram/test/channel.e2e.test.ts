@@ -608,6 +608,21 @@ describe('buttons in a group', () => {
     expect(await pressAndWait(STRANGER, 'stop:run', 1)).toBe('Not authorized.')
   })
 
+  test('a question asked in the group can be answered by its members, not by others', async () => {
+    await boot(group)
+    mkdirSync(join(ch.stateDir, 'ask'), { recursive: true })
+    const question = (messages: Record<string, number>) => ({ header: '', question: 'Ship?', multiSelect: false, options: ['Yes', 'No'], selected: [], done: false, messages, text: '❓ Ship?' })
+    const save = (id: string, messages: Record<string, number>) =>
+      writeFileSync(join(ch.stateDir, 'ask', `${id}.json`), JSON.stringify({ id, created: Date.now(), delivered: false, questions: [question(messages)] }))
+    save('aaaaaaa1', { [String(GROUP)]: 8001 })
+    save('aaaaaaa2', { [String(OWNER)]: 8002 })
+    expect(await pressAndWait(STRANGER, 'ask:aaaaaaa1:0:0', 8001)).toBe('Not authorized.')
+    // A question asked elsewhere cannot be answered from the group.
+    expect(await pressAndWait(MEMBER, 'ask:aaaaaaa2:0:0', 8001)).toBe('Not authorized.')
+    expect(await pressAndWait(MEMBER, 'ask:aaaaaaa1:0:0', 8001)).toBe('Selected: Yes')
+    await ch.waitNotification('notifications/claude/channel', p => /Answers to your questions/.test(p.content))
+  })
+
   test('a quick button pressed by a member reaches Claude', async () => {
     await boot(group)
     await ch.tool('reply', { chat_id: String(GROUP), text: 'Ready to ship?' })
@@ -750,6 +765,15 @@ describe('choose (polls)', () => {
     expect(n.content).toContain('withdrew their vote')
     await Bun.sleep(200)
     expect(ch.notifications.filter(x => /Poll answer/.test(x.params?.content ?? ''))).toHaveLength(0)
+  })
+
+  test('in a group with its own list, the owner can vote too', async () => {
+    await boot({ ...allowlist, groups: { [String(GROUP)]: { requireMention: false, allowFrom: [String(MEMBER)] } } })
+    expect(await ch.tool('choose', { chat_id: String(GROUP), question: 'Which?', options: ['A', 'B'] })).toMatch(/sent poll/)
+    const pollId = (await tg.waitFor(c => c.method === 'sendPoll', 'poll')).result.poll.id as string
+    vote(pollId, OWNER, [1])
+    const n = await ch.waitNotification('notifications/claude/channel', p => /Poll answer/.test(p.content))
+    expect(n.content).toContain('Picked: "B"')
   })
 
   test('rejects too few options', async () => {

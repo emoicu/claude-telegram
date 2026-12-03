@@ -61,6 +61,13 @@ if (!TOKEN) {
 startInboxPruning()
 
 log.info(`${routed ? `routed as slot ${SLOT}` : channelMode.poll ? 'polling enabled' : 'polling disabled'} (${channelMode.reason})`)
+// LOCAL PATCH: since 1.14.0 a group without a list of its own is no longer
+// open to every member; say so for anyone upgrading from an open group.
+for (const [id, g] of Object.entries(loadAccess().groups)) {
+  if (!g.allowFrom?.length) {
+    log.info(`group ${id} has no allowFrom of its own: since 1.14.0 only the people in the global allowFrom can use it; add others with /telegram:access group add ${id} --allow <ids>`)
+  }
+}
 
 // Telegram allows exactly one getUpdates consumer per token. If a previous
 // session crashed (SIGKILL, terminal closed) its server.ts grandchild can
@@ -1478,7 +1485,10 @@ bot.callbackQuery(/^ask:/, async ctx => {
   const m = /^ask:([0-9a-f]{8}):(\d+):(\d+|d)$/.exec(ctx.callbackQuery.data)
   const access = loadAccess()
   const senderId = String(ctx.from.id)
-  if (!m || !access.allowFrom.includes(senderId)) {
+  // In a group, whoever may talk there may answer (the same rule as the gate).
+  const chat = ctx.chat
+  const allowed = !chat || chat.type === 'private' ? access.allowFrom.includes(senderId) : groupSenderAllowed(access, String(chat.id), senderId)
+  if (!m || !allowed) {
     await ctx.answerCallbackQuery({ text: m ? t('notAuthorized') : undefined }).catch(() => {})
     return
   }
@@ -1493,6 +1503,11 @@ bot.callbackQuery(/^ask:/, async ctx => {
     }
     const qi = Number(m[2])
     const q = rec.questions[qi]
+    // A group member answers only a question asked in that group.
+    if (q && chat && chat.type !== 'private' && !(String(chat.id) in q.messages)) {
+      await ctx.answerCallbackQuery({ text: t('notAuthorized') }).catch(() => {})
+      return
+    }
     if (!q || q.done || rec.delivered) {
       await ctx.answerCallbackQuery({ text: t('askAnswered') }).catch(() => {})
       return
@@ -2284,7 +2299,7 @@ bot.on('poll_answer', async ctx => {
   const access = loadAccess()
   const allowed = isPrivateChat(rec.chat)
     ? access.allowFrom.includes(voter)
-    : (access.groups[rec.chat]?.allowFrom?.length ? access.groups[rec.chat]!.allowFrom! : access.allowFrom).includes(voter)
+    : groupSenderAllowed(access, rec.chat, voter)
   if (!allowed) return
   noteStatusChat(rec.chat)
   void mcp.notification({

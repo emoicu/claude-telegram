@@ -55,6 +55,8 @@ A personally maintained fork of the official [Claude Code Telegram channel plugi
 - Polls only in the session that loaded it as a channel, so other sessions never steal the bot
 - Long polling: no public port, no webhook, no domain needed
 
+> **Upgrading from 1.13 or earlier:** a group added without `--allow` is no longer open to every member, only to the people in the direct-message allowlist. See the 1.14.0 note in [CHANGELOG.md](CHANGELOG.md).
+
 ## Quick start
 
 **Requirements:** [Claude Code](https://docs.claude.com/en/docs/claude-code), [Bun](https://bun.sh) (`curl -fsSL https://bun.sh/install | bash`), and a Telegram account.

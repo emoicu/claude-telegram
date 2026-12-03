@@ -207,6 +207,7 @@ export const en = {
   // Router
   routerUseTopic: 'Open or create a topic to talk to a session: each topic is its own Claude Code session. /sessions lists them.',
   routerNotRunning: 'That session is not running any more.',
+  routerQueueFull: '⏳ This session is restarting and too many messages are already waiting, so this one was not kept. Send it again in a minute.',
   routerQueued: '⏳ Queued: no room for another session right now ({why}). Busy: {busy}. It starts as soon as one finishes.',
   routerNone: 'none',
   routerWhyMemory: 'memory ({free} MB free, {reserve} MB reserved, ~{cost} MB per session)',
@@ -268,7 +269,7 @@ export const en = {
   doctorPairing: 'Pairing is on: anyone who finds the bot can ask for a code. Use allowlist mode once everyone is paired',
   doctorPending: '{n} pairing {n:code|codes} waiting for approval',
   doctorGroupGlobal: 'Group {name}: only the {n} {n:person|people} allowed in direct messages{mention}',
-  doctorGroupOk: 'Group {name}: {n} allowed {n:member|members}{mention}',
+  doctorGroupOk: 'Group {name}: the {n} listed {n:member|members} and the people allowed in direct messages{mention}',
   doctorGroupMentionRequired: ', mention required',
   doctorEnvFile: '.env (bot token)',
   doctorFileMissing: '{name} not found',

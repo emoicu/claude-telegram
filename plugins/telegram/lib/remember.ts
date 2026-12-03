@@ -110,12 +110,30 @@ export function addPending(list: PendingPrompt[], p: PendingPrompt, now: number)
 /** Claude Code's mark for a stretch cut out of a long preview: "⋯ 3 code points elided ⋯". */
 const ELIDED = /⋯[^⋯]*⋯/g
 
+/** Printable ASCII: shown by Claude Code as it is. */
+const ascii = (c: string): boolean => c >= ' ' && c <= '~'
+
 /**
- * Compare previews loosely: Claude Code swaps some characters (look-alike
- * quotes, invisible ones) for "·" or a space and squeezes runs of spaces.
- * Anything but printable ASCII becomes one "·".
+ * Does one character of a preview stand for this character of the input?
+ * Claude Code shows look-alike quotes and confusable letters as "·" and
+ * invisible characters as a space; everything else as it is.
  */
-const loose = (s: string): string => Array.from(s, c => (c >= '!' && c <= '~' ? c : '·')).join('').replace(/·{2,}/g, '·')
+function sameChar(shown: string, real: string): boolean {
+  if (shown === real) return true
+  if (shown === '·') return !ascii(real)
+  if (shown === ' ') return !ascii(real) && !/\p{L}|\p{N}|\p{P}|\p{S}/u.test(real)
+  return false
+}
+
+/** Does `part` match `text` at position `at` (both as code points)? */
+function matchesAt(text: string[], at: number, part: string[]): boolean {
+  if (at < 0 || at + part.length > text.length) return false
+  for (let i = 0; i < part.length; i++) if (!sameChar(part[i]!, text[at + i]!)) return false
+  return true
+}
+
+/** Claude Code squeezes runs of whitespace into one space. */
+const squeeze = (s: string): string[] => Array.from(s.replace(/\s{2,}/g, ' '))
 
 /**
  * How Claude Code (2.1.3xx) shows an object input in a relayed permission
@@ -134,7 +152,8 @@ function previewForm(input: string): string | undefined {
 /**
  * Is `preview` (from a relayed permission request) a view of `input` (the
  * JSON the hook recorded)? Either a plain JSON prefix, or Claude Code's
- * `{ "key": value }` form, maybe with stretches cut out of the middle.
+ * `{ "key": value }` form, maybe with stretches cut out ("⋯ n code points
+ * elided ⋯"). Every character shown must stand for the one at its place.
  */
 export function previewMatches(input: string, preview: string): boolean {
   if (input === preview) return true
@@ -142,31 +161,38 @@ export function previewMatches(input: string, preview: string): boolean {
   if (head.length > 0 && input.startsWith(head)) return true
   const form = previewForm(input)
   if (form === undefined) return false
-  const shown = loose(form)
-  const parts = preview.split(ELIDED).map(loose)
-  if (parts.length === 1) return shown === parts[0]
-  if (!shown.startsWith(parts[0]!)) return false
-  let at = parts[0]!.length
-  for (const part of parts.slice(1)) {
-    const i = shown.indexOf(part, at)
-    if (i < 0) return false
-    at = i + part.length
+  const text = squeeze(form)
+  const parts = preview.split(ELIDED).map(squeeze)
+  const first = parts[0]!
+  if (parts.length === 1) return first.length === text.length && matchesAt(text, 0, first)
+  const last = parts.at(-1)!
+  if (!matchesAt(text, 0, first) || !matchesAt(text, text.length - last.length, last)) return false
+  let at = first.length
+  for (const part of parts.slice(1, -1)) {
+    let found = -1
+    for (let i = at; i + part.length <= text.length - last.length; i++) {
+      if (matchesAt(text, i, part)) {
+        found = i
+        break
+      }
+    }
+    if (found < 0) return false
+    at = found + part.length
   }
-  return true
+  return at <= text.length - last.length
 }
 
 /**
  * The prompt a relayed permission request belongs to: the newest unanswered
  * record (see markAnswered) for that tool whose input matches the preview.
- * Nothing is guessed: no match, and "Always allow" allows just this once.
+ * Nothing is guessed: with no match, or with matches that would remember
+ * different things, "Always allow" allows just this once.
  */
 export function findPending(list: PendingPrompt[], tool: string, preview: string, now: number): PendingPrompt | undefined {
-  const fresh = list.filter(p => p.tool === tool && !p.answered && now - p.at < PENDING_TTL_MS)
-  for (let i = fresh.length - 1; i >= 0; i--) {
-    const p = fresh[i]!
-    if (previewMatches(p.input, preview)) return p
-  }
-  return undefined
+  const hits = list.filter(p => p.tool === tool && !p.answered && now - p.at < PENDING_TTL_MS && previewMatches(p.input, preview))
+  if (!hits.length) return undefined
+  const kinds = new Set(hits.map(p => promptKey(p.tool, p.input, p.suggestions)))
+  return kinds.size === 1 ? hits.at(-1) : undefined
 }
 
 /**

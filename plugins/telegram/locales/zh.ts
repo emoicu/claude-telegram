@@ -207,6 +207,7 @@ export const zh: Messages = {
   // Router
   routerUseTopic: '打开或新建一个话题来跟会话说话：每个话题都是独立的 Claude Code 会话。/sessions 可以列出它们。',
   routerNotRunning: '那个会话已经不在运行了。',
+  routerQueueFull: '⏳ 会话正在重启，排队的消息太多，这条没能留下。请过一分钟再发一次。',
   routerQueued: '⏳ 排队中：现在没有余量再开一个会话（{why}）。正在忙的：{busy}。等有会话结束就会启动。',
   routerNone: '无',
   routerWhyMemory: '内存：剩 {free} MB，保留 {reserve} MB，每个会话约 {cost} MB',
@@ -268,7 +269,7 @@ export const zh: Messages = {
   doctorPairing: '配对模式开着：任何找到这个机器人的人都能申请配对码。大家都配对好后，请改成 allowlist 模式',
   doctorPending: '{n} 个配对码在等待批准',
   doctorGroupGlobal: '群 {name}：只有私聊白名单里的 {n} 个人能用{mention}',
-  doctorGroupOk: '群 {name}：允许 {n} 个成员{mention}',
+  doctorGroupOk: '群 {name}：名单里的 {n} 个成员和私聊白名单里的人能用{mention}',
   doctorGroupMentionRequired: '，需要 @ 机器人',
   doctorEnvFile: '.env（机器人 token）',
   doctorFileMissing: '找不到 {name}',

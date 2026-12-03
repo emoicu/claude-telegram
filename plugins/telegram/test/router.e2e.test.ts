@@ -579,6 +579,27 @@ describe.skipIf(!HAS_TMUX)('delivery', () => {
     impostor.end()
   }, 30_000)
 
+  test('a connected session is not pushed aside by a hello that gives its pid', async () => {
+    const pid = starts()[0]!.pid
+    tg.dm(OWNER, 'first')
+    await until('main connected', () => receivedBy(pid).some(l => l.update?.message?.text === 'first'))
+    const got: string[] = []
+    const impostor = await Bun.connect({
+      unix: join(dir, 'router.sock'),
+      socket: {
+        data(_s, chunk) {
+          got.push(chunk.toString())
+        },
+      },
+    })
+    impostor.write(`${JSON.stringify({ hello: 'main', pid, plugin: '9.9.9' })}\n`)
+    await Bun.sleep(500)
+    tg.dm(OWNER, 'still for main')
+    await until('the message at main', () => receivedBy(pid).some(l => l.update?.message?.text === 'still for main'))
+    expect(got.join('')).not.toContain('still for main')
+    impostor.end()
+  }, 30_000)
+
   test('large updates with multi-byte text arrive whole', async () => {
     const big = `${'é'.repeat(1_000_000)}END`
     tg.dm(OWNER, big)

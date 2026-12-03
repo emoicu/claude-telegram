@@ -9,8 +9,9 @@ import { join } from 'node:path'
 import { translator } from '../lib/i18n.ts'
 import { createLogger, parseLevel } from '../lib/log.ts'
 
-const STATE_DIR = process.env.TELEGRAM_STATE_DIR
-  ?? join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'channels', 'telegram')
+/** Claude Code's configuration directory (sessions, transcripts, settings). */
+const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude')
+const STATE_DIR = process.env.TELEGRAM_STATE_DIR ?? join(CLAUDE_DIR, 'channels', 'telegram')
 const ACCESS_FILE = join(STATE_DIR, 'access.json')
 const APPROVED_DIR = join(STATE_DIR, 'approved')
 const ENV_FILE = join(STATE_DIR, '.env')
@@ -116,7 +117,7 @@ const routed = channelMode.poll && !!ROUTER_SOCKET
 const API_ROOT = (process.env.TELEGRAM_API_ROOT || 'https://api.telegram.org').replace(/\/+$/, '')
 
 export {
-  ACCESS_FILE, API_ROOT, APPROVED_DIR, channelMode, ENV_FILE, ignored, INBOX_DIR, log, PID_FILE, ROUTER_SOCKET, routed, SLOT,
+  ACCESS_FILE, API_ROOT, APPROVED_DIR, channelMode, CLAUDE_DIR, ENV_FILE, ignored, INBOX_DIR, log, PID_FILE, ROUTER_SOCKET, routed, SLOT,
   STATE_DIR, STATIC, TOKEN, TOPIC_CHAT, TOPIC_THREAD,
 }
 

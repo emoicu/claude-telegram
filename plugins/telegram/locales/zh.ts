@@ -261,6 +261,7 @@ export const zh: Messages = {
   doctorWarns: '⚠️ {warns} 个警告',
   doctorVersions: '机器人 @{bot} · 插件 {plugin} · Claude Code {claude} · Bun {bun}',
   doctorMode: '模式：{mode}（{reason}）',
+  doctorSendDirs: 'reply 可以发送这些目录里的文件：{dirs}',
   doctorModeRouter: 'router，会话「{slot}」',
   doctorModeSingle: '单会话，自己拉取消息',
   doctorModeOff: '不拉取消息',

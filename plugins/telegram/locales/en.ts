@@ -261,6 +261,7 @@ export const en = {
   doctorWarns: '⚠️ {warns} {warns:warning|warnings}',
   doctorVersions: 'Bot @{bot} · plugin {plugin} · Claude Code {claude} · Bun {bun}',
   doctorMode: 'Mode: {mode} ({reason})',
+  doctorSendDirs: 'reply can attach files from: {dirs}',
   doctorModeRouter: 'router, session "{slot}"',
   doctorModeSingle: 'single session, polling',
   doctorModeOff: 'not polling',

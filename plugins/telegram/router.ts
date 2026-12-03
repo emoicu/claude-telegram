@@ -296,7 +296,7 @@ type Restart = {
 
 /** Per connection: the slot it said it is, output not written yet (bytes:
  *  sock.write() counts bytes), and a partial input line. */
-type SockData = { slot?: string; out: Uint8Array[]; in: string; decoder: TextDecoder }
+type SockData = { slot?: string; pid?: number; out: Uint8Array[]; in: string; decoder: TextDecoder }
 
 const slots = new Map<string, Slot>()
 const rt = new Map<string, Runtime>()
@@ -858,8 +858,18 @@ async function onHello(sock: Socket<SockData>, name: string, pid: unknown, plugi
     sock.end()
     return
   }
-  sock.data.slot = name
   const r = runtime(name)
+  // A live connection keeps its slot: another process of the window (one
+  // that gives a pid it does not own, say) cannot push it aside. A server
+  // that restarted has a new pid and its old process is gone.
+  const cur = r.sock
+  if (cur && cur !== sock && alive(cur.data.pid)) {
+    logger.warn(`${name}: hello from pid ${String(pid)} refused: pid ${cur.data.pid} is still connected`)
+    sock.end()
+    return
+  }
+  sock.data.slot = name
+  sock.data.pid = pid as number
   r.sock = sock
   // Servers older than this check send no version: treat them as outdated.
   r.plugin = plugin ?? 'older'

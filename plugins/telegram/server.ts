@@ -18,9 +18,8 @@ import {
 import { Bot, GrammyError, InlineKeyboard, InputFile, type Context } from 'grammy'
 import type { Message, PhotoSize, ReactionTypeEmoji } from 'grammy/types'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, openSync, readSync, closeSync, fstatSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { execFile, execFileSync } from 'node:child_process'
-import { dirname, join, extname } from 'node:path'
+import { basename, dirname, join, extname } from 'node:path'
 import {
   chunk, clip, escapeTightHashes, expandTimes, fmtDuration, fmtTokens, mdList, mdSpaced, narrowTables, plainMarkdown, renderChecklist, renderDraft, renderStatus, safeName,
   type Step,
@@ -42,7 +41,7 @@ import { type Key, LANGUAGES, languageFile, normalizeLang, translate } from './l
 import {type GateResult, groupSenderAllowed, isAllowedChat, isMentionedIn, 
 } from './lib/access.ts'
 
-import {API_ROOT, channelMode, ENV_FILE, ignored, INBOX_DIR, log, PID_FILE, ROUTER_SOCKET, routed, SLOT,
+import {API_ROOT, channelMode, CLAUDE_DIR, ENV_FILE, ignored, INBOX_DIR, log, PID_FILE, ROUTER_SOCKET, routed, SLOT,
   STATE_DIR, t, TOKEN, TOPIC_CHAT, TOPIC_THREAD,
 } from './core/config.ts'
 import { makeStatePrivate, saveToInbox, startInboxPruning } from './core/inbox.ts'
@@ -51,7 +50,7 @@ import { activityFile, readActivity, stopFlagFile } from './lib/activity.ts'
 import { retryDelayMs } from './lib/retry.ts'
 import { handlePermissionButtons, relayPermissionRequests } from './core/permissions.ts'
 import {
-  assertAllowedChat, assertSendable, buttonGate, dmCommandGate, gate as gateWith, loadAccess, startApprovalPolling,
+  assertAllowedChat, assertSendable, buttonGate, SEND_DIR, dmCommandGate, gate as gateWith, loadAccess, startApprovalPolling,
 } from './core/access-store.ts'
 
 if (!TOKEN) {
@@ -221,7 +220,7 @@ const mcp = new Server(
       '',
       'Messages from Telegram arrive as <channel source="telegram" chat_id="..." message_id="..." user="..." ts="...">. If the tag has an image_path attribute, Read that file — it is a photo the sender attached. image_download_failed (or reply_to_image_download_failed for the replied-to message) means the sender sent a photo that could not be downloaded: tell them so instead of guessing what it shows. Messages a sender sends in quick succession arrive as one tag: their texts joined line by line, message_ids listing every message id, image_paths listing every photo and attachment_file_ids every file when there are several. If the tag has attachment_file_id, call download_attachment with that file_id to fetch the file, then Read the returned path. A message that replies to an earlier one carries reply_to_message_id and the text of that message in reply_to_text; when the earlier message has a photo, reply_to_image_path is that photo, Read it; when it has a file, reply_to_attachment_file_id is that file, fetch it with download_attachment if you need it. Reply with the reply tool — pass chat_id back. Use reply_to (set to a message_id) only when replying to an earlier message; the latest message doesn\'t need a quote-reply, omit reply_to for normal responses.',
       '',
-      'reply accepts file paths (files: ["/abs/path.png"]) for attachments: files in the working directory, a temp directory or the inbox; copy any other file into one of those first (keys, credentials and .env files are never sent). Use react to add emoji reactions, and edit_message for interim progress updates. Edits don\'t trigger push notifications — when a long task completes, send a new reply so the user\'s device pings.',
+      `reply accepts file paths (files: ["/abs/path.png"]) for attachments: files in the working directory, your scratchpad (Claude Code's temp directory), ${SEND_DIR} or the inbox; copy any other file into ${SEND_DIR} first (keys, credentials and .env files are never sent, nor other users' files). Use react to add emoji reactions, and edit_message for interim progress updates. Edits don't trigger push notifications — when a long task completes, send a new reply so the user's device pings.`,
       '',
       'For a task with three or more steps, call progress at the start with the whole step list, then again each time a step starts or finishes, always passing the whole list. It keeps one checklist message up to date instead of sending new ones. When every step is done, still send a short reply so the user\'s device pings.',
       '',
@@ -744,13 +743,15 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
 
         assertAllowedChat(chat_id)
 
-        for (const f of files) {
-          assertSendable(f)
-          const st = statSync(f)
+        // Send the resolved path that was checked, under the name it was given.
+        const toSend = files.map(f => {
+          const path = assertSendable(f)
+          const st = statSync(path)
           if (st.size > MAX_ATTACHMENT_BYTES) {
             throw new Error(`file too large: ${f} (${(st.size / 1024 / 1024).toFixed(1)}MB, max 50MB)`)
           }
-        }
+          return { path, name: basename(f) }
+        })
 
         const access = loadAccess()
         const replyMode = access.replyToMode ?? 'first'
@@ -865,21 +866,21 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           ...(asCaption ? { caption: text, ...(parseMode ? { parse_mode: parseMode } : {}) } : {}),
           ...quiet,
         }
-        const photos = files.filter(f => PHOTO_EXTS.has(extname(f).toLowerCase()))
-        const docs = files.filter(f => !PHOTO_EXTS.has(extname(f).toLowerCase()))
+        const photos = toSend.filter(f => PHOTO_EXTS.has(extname(f.name).toLowerCase()))
+        const docs = toSend.filter(f => !PHOTO_EXTS.has(extname(f.name).toLowerCase()))
         for (const [kind, group] of [['photo', photos], ['document', docs]] as const) {
           for (let i = 0; i < group.length; i += 10) {
             const batch = group.slice(i, i + 10)
             if (batch.length === 1) {
-              const input = new InputFile(batch[0]!)
+              const input = new InputFile(batch[0]!.path, batch[0]!.name)
               const sent = kind === 'photo' ? await bot.api.sendPhoto(chat_id, input, opts) : await bot.api.sendDocument(chat_id, input, opts)
               sentIds.push(sent.message_id)
               continue
             }
             // One media type per album: grammy types photo and document albums separately.
             const media = kind === 'photo'
-              ? batch.map(f => ({ type: 'photo' as const, media: new InputFile(f) }))
-              : batch.map(f => ({ type: 'document' as const, media: new InputFile(f) }))
+              ? batch.map(f => ({ type: 'photo' as const, media: new InputFile(f.path, f.name) }))
+              : batch.map(f => ({ type: 'document' as const, media: new InputFile(f.path, f.name) }))
             const sent = await bot.api.sendMediaGroup(chat_id, media, opts)
             sentIds.push(...sent.map(m => m.message_id))
           }
@@ -2011,7 +2012,6 @@ function deliverInbound(
 // hooks/activity-telegram.ts also reports the turn through documented hooks
 // (lib/activity.ts): its steps are preferred, and it decides busy/idle when
 // the session file cannot be read. TELEGRAM_STATUS=off disables it.
-const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude')
 const STATUS_ENABLED = channelMode.poll && process.env.TELEGRAM_STATUS !== 'off'
 const ACTIVITY_FILE = activityFile(STATE_DIR, SLOT)
 const STOP_FLAG = stopFlagFile(STATE_DIR, SLOT)

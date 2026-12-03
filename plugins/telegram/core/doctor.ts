@@ -17,7 +17,7 @@ import {
 } from '../lib/doctor.ts'
 import { listScheduled, scheduleDir } from '../lib/schedule.ts'
 import type { T } from '../lib/i18n.ts'
-import { loadAccess } from './access-store.ts'
+import { loadAccess, sendRoots } from './access-store.ts'
 import { ACCESS_FILE, channelMode, ENV_FILE, INBOX_DIR, routed, SLOT, STATE_DIR } from './config.ts'
 
 const DAY_MS = 86_400_000
@@ -82,6 +82,7 @@ export function doctorReport(info: { botUsername: string; pluginVersion: string;
       mode: routed ? t('doctorModeRouter', { slot: SLOT }) : channelMode.poll ? t('doctorModeSingle') : t('doctorModeOff'),
       reason: channelMode.reason,
     }),
+    t('doctorSendDirs', { dirs: [...sendRoots(), INBOX_DIR].map(d => d.replace(homedir(), '~')).join(', ') }),
   ]
   const checks = [
     ...checkAccess(loadAccess(), groupTitles(), t),

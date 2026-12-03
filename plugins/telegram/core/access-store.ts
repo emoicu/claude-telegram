@@ -3,40 +3,90 @@
 // themselves are pure functions in lib/access.ts.
 
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Bot, Context } from 'grammy'
 import {
   type Access, decideInbound, defaultAccess, type GateResult, groupSenderAllowed, isAllowedChat, parseAccess, pruneExpired, unsendableReason,
 } from '../lib/access.ts'
-import { ACCESS_FILE, APPROVED_DIR, ignored, log, STATE_DIR, STATIC, t, TOPIC_CHAT } from './config.ts'
+import { ACCESS_FILE, APPROVED_DIR, channelMode, CLAUDE_DIR, ignored, log, STATE_DIR, STATIC, t, TOPIC_CHAT } from './config.ts'
 
 // LOCAL PATCH: reply's files param used to take any path ("Claude can
 // already Read and paste it"), but this server reads the file past Claude
-// Code's permission checks. Only the inbox, the session's working directory
-// and temp directories, minus anything that looks like a secret.
-function sendRoots(): string[] {
-  const dirs = [process.env.CLAUDE_PROJECT_DIR, tmpdir(), '/tmp', ...(process.env.TELEGRAM_SEND_DIRS ?? '').split(':')]
-  const out: string[] = []
-  for (const d of dirs) {
-    if (!d?.trim()) continue
+// Code's permission checks. Only the inbox, the session's working directory,
+// Claude Code's own temp directory and the plugin's send directory (not all
+// of /tmp: other programs keep credentials there), minus anything that looks
+// like a secret, and only files of this user.
+const UID = process.getuid?.()
+
+/** A private directory in the temp directory for files Claude wants to send. */
+export const SEND_DIR = join(tmpdir(), `claude-telegram-${UID ?? 'user'}`)
+
+/**
+ * The session's working directory: the cwd in its Claude Code's session
+ * file, which belongs to that very process even when several Claude setups
+ * (config directories) run on one machine; else CLAUDE_PROJECT_DIR, which a
+ * process can also inherit from another session.
+ */
+export function workDir(): string | undefined {
+  if (channelMode.claudePid != null) {
     try {
-      const real = realpathSync(d.trim())
-      if (!out.includes(real)) out.push(real)
-    } catch {
-      // A directory that does not exist adds nothing.
+      const cwd = JSON.parse(readFileSync(join(CLAUDE_DIR, 'sessions', `${channelMode.claudePid}.json`), 'utf8')).cwd
+      if (typeof cwd === 'string' && cwd) return cwd
+    } catch (err) {
+      ignored('read the working directory from the session file', err)
     }
   }
+  return process.env.CLAUDE_PROJECT_DIR?.trim() || undefined
+}
+
+/** A directory owned by this user and not a link (made first when `make`), resolved; else undefined. */
+function ownDir(dir: string, make = false): string | undefined {
+  try {
+    if (make) mkdirSync(dir, { mode: 0o700 })
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') ignored(`make ${dir}`, err)
+  }
+  try {
+    const st = lstatSync(dir)
+    if (!st.isDirectory() || (UID !== undefined && st.uid !== UID)) return undefined
+    if (make && st.mode & 0o077) chmodSync(dir, 0o700)
+    return realpathSync(dir)
+  } catch {
+    return undefined
+  }
+}
+
+/** The directories reply may attach files from, besides the inbox. */
+export function sendRoots(): string[] {
+  const out: string[] = []
+  const add = (d?: string) => {
+    if (d && !out.includes(d)) out.push(d)
+  }
+  const real = (d: string) => {
+    try {
+      return realpathSync(d)
+    } catch {
+      return undefined // a directory that does not exist adds nothing
+    }
+  }
+  const wd = workDir()
+  if (wd) add(real(wd))
+  // Claude Code keeps its scratch files in <tmp>/claude-<uid>, private to this user.
+  if (UID !== undefined) for (const base of new Set([tmpdir(), '/tmp'])) add(ownDir(join(base, `claude-${UID}`)))
+  add(ownDir(SEND_DIR, true))
+  for (const d of (process.env.TELEGRAM_SEND_DIRS ?? '').split(':')) if (d.trim()) add(real(d.trim()))
   return out
 }
 
-export function assertSendable(f: string): void {
+/** Check a file reply was asked to attach; returns the resolved path to send. */
+export function assertSendable(f: string): string {
   let real: string
   try {
     real = realpathSync(f)
   } catch {
-    return // statSync will fail properly
+    return f // statSync will fail properly
   }
   let stateReal = STATE_DIR
   try {
@@ -44,8 +94,16 @@ export function assertSendable(f: string): void {
   } catch {
     // No state directory yet: nothing of it to leak.
   }
-  const why = unsendableReason(real, { stateReal, roots: sendRoots(), home: realHome() })
+  let configDir = CLAUDE_DIR
+  try {
+    configDir = realpathSync(CLAUDE_DIR)
+  } catch {
+    // Not there: nothing of it to leak.
+  }
+  const why = unsendableReason(real, { stateReal, roots: sendRoots(), home: realHome(), configDirs: [configDir] })
   if (why) throw new Error(`refusing to send ${f}: ${why}`)
+  if (UID !== undefined && statSync(real).uid !== UID) throw new Error(`refusing to send ${f}: it belongs to another user; copy it to ${SEND_DIR} first`)
+  return real
 }
 
 function realHome(): string {

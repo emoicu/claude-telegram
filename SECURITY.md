@@ -25,7 +25,7 @@ A topic session asks in its topic. Everyone in that group can read the prompt, a
 
 Topics are not walls between people: every session runs as the same system user, so a session can read another's files. Treat the people on a group's `--allow` list as you treat those you allow in direct messages. A topic's name, which picks the session's folder and is shown to Claude, is taken only from people allowed in the group, and is given to Claude as quoted data.
 
-The router hands a session's messages only to a process of that session's tmux window: another program on the machine that connects to the router's socket under a session's name is turned away.
+The router hands a session's messages only to a process of that session's tmux window, and a session that is connected keeps its connection. This guards against mistakes, not against a program of the same user that sets out to impersonate a session: the router checks the pid the process gives, which such a program can fake, and it could read the bot token in `.env` anyway. The boundary is the system user; to isolate the router, run it as a user of its own or in a container.
 
 ## Unattended start
 
@@ -35,7 +35,7 @@ The plugin is not on Claude Code's channel allowlist, so it is loaded with `--da
 
 - The bot token is in `~/.claude/channels/telegram/.env`, written with mode 600 by `/telegram:configure` and `scripts/install.sh`. `/doctor` fails if `.env` or `access.json` can be read by other users.
 - Logs redact bot tokens.
-- The `reply` tool only sends to allowlisted chats, and attaches only files in the session's working directory, a temp directory, the inbox or a directory in `TELEGRAM_SEND_DIRS`. Claude Code asks before Claude reads a file elsewhere, but the server reads attachments itself, past that check; so any other file has to be copied into one of those places first, which goes through Claude Code's permissions. Even there it refuses the channel state (the token, `access.json`), `~/.claude`, and what looks like keys or credentials (`.ssh`, `.aws`, `.env` files, `*.pem`, `*.key`, ...).
+- The `reply` tool only sends to allowlisted chats, and attaches only files in the session's working directory (the cwd of its Claude Code process, else `CLAUDE_PROJECT_DIR`), Claude Code's own temp directory (`<tmp>/claude-<uid>`), the plugin's send directory (`<tmp>/claude-telegram-<uid>`, mode 700), the inbox or a directory in `TELEGRAM_SEND_DIRS`. Not the rest of `/tmp`: other programs keep credentials there (Kerberos tickets, for one). Claude Code asks before Claude reads a file elsewhere, but the server reads attachments itself, past that check; so any other file has to be copied into one of those places first, which goes through Claude Code's permissions. Even there it refuses the channel state (the token, `access.json`), `~/.claude` and `CLAUDE_CONFIG_DIR`, files of other users, and what looks like keys or credentials (`.ssh`, `.aws`, `.env` files, `*.pem`, `*.key`, `krb5cc_*`, ...). `/doctor` lists the directories.
 - Downloaded attachments are kept in `inbox/` for 30 days by default (`TELEGRAM_INBOX_KEEP_DAYS`). The state directory and the inbox are made private (700, files 600) at every start; `/doctor` checks both.
 - Nothing in the state directory belongs in a repository; `.gitignore` excludes the usual names in case it gets copied in.
 

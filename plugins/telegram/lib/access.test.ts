@@ -185,7 +185,7 @@ describe('isMentionedIn', () => {
 })
 
 describe('unsendableReason', () => {
-  const o = { stateReal: '/home/u/.claude/channels/telegram', roots: ['/home/u/proj', '/tmp'], home: '/home/u' }
+  const o = { stateReal: '/home/u/.claude/channels/telegram', roots: ['/home/u/proj', '/tmp/claude-1000'], home: '/home/u', configDirs: ['/home/u/claude-work'] }
   test('the inbox, the working directory and temp directories are fine', () => {
     expect(unsendableReason('/home/u/.claude/channels/telegram/inbox/p.jpg', o)).toBeUndefined()
     expect(unsendableReason('/home/u/proj/out/chart.png', o)).toBeUndefined()
@@ -194,7 +194,7 @@ describe('unsendableReason', () => {
   test('the channel state, ~/.claude and secrets are refused, even inside a root', () => {
     expect(unsendableReason('/home/u/.claude/channels/telegram/.env', o)).toMatch(/channel state/)
     expect(unsendableReason('/home/u/.claude/.credentials.json', o)).toMatch(/credentials/)
-    for (const f of ['/home/u/proj/.env', '/home/u/proj/.env.local', '/tmp/x/.ssh/config', '/home/u/proj/certs/server.key', '/tmp/id_ed25519', '/home/u/proj/.git-credentials']) {
+    for (const f of ['/home/u/proj/.env', '/home/u/proj/.env.local', '/tmp/claude-1000/x/.ssh/config', '/home/u/proj/certs/server.key', '/tmp/claude-1000/id_ed25519', '/home/u/proj/.git-credentials', '/tmp/claude-1000/krb5cc_1000']) {
       expect(unsendableReason(f, o)).toMatch(/credentials/)
     }
   })
@@ -202,6 +202,13 @@ describe('unsendableReason', () => {
     expect(unsendableReason('/home/u/notes.txt', o)).toMatch(/copy the file there first/)
     expect(unsendableReason('/home/u/proj-other/a.txt', o)).toMatch(/copy the file there first/)
     expect(unsendableReason('/etc/passwd', o)).toMatch(/copy the file there first/)
+    expect(unsendableReason('/tmp/krb5cc_1000', { ...o, configDirs: [] })).toMatch(/credentials/)
+    expect(unsendableReason('/tmp/other.txt', o)).toMatch(/copy the file there first/)
+  })
+  test('Claude Code\'s config directory is refused wherever CLAUDE_CONFIG_DIR puts it', () => {
+    const wide = { ...o, roots: ['/home/u'] }
+    expect(unsendableReason('/home/u/claude-work/sessions/1.json', wide)).toMatch(/private settings/)
+    expect(unsendableReason('/home/u/claude-work-notes.txt', wide)).toBeUndefined()
   })
 })
 

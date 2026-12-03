@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { Channel, FakeTelegram } from './harness'
@@ -480,7 +480,7 @@ describe('tools', () => {
     expect(plain.body.parse_mode).toBeUndefined()
   })
 
-  test('reply sends files only from the working directory, temp directories and the inbox, and no secrets', async () => {
+  test('reply sends files only from the working directory, Claude Code temp directories and the inbox, and no secrets', async () => {
     const project = mkdtempSync(join(tmpdir(), 'tg-project-'))
     await boot(allowlist, { CLAUDE_PROJECT_DIR: project })
     // This repository is outside every allowed directory.
@@ -496,10 +496,50 @@ describe('tools', () => {
     expect(await ch.tool('reply', { chat_id: String(OWNER), text: '', files: [join(project, 'notes.txt')] })).toMatch(/sent/)
   })
 
+  test('of the temp directory reply sends only from Claude Code\'s own and the send directory', async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'tg-tmp-')))
+    await boot(allowlist, { TMPDIR: tmp })
+    const uid = process.getuid!()
+    const send = (f: string) => ch.tool('reply', { chat_id: String(OWNER), text: '', files: [f] })
+    writeFileSync(join(tmp, 'other.txt'), 'x')
+    await expect(send(join(tmp, 'other.txt'))).rejects.toThrow(/copy the file there first/)
+    const scratch = join(tmp, `claude-${uid}`, 'project', 'scratchpad')
+    mkdirSync(scratch, { recursive: true })
+    writeFileSync(join(scratch, 'chart.png'), 'x')
+    expect(await send(join(scratch, 'chart.png'))).toMatch(/sent/)
+    writeFileSync(join(scratch, `krb5cc_${uid}`), 'ticket')
+    await expect(send(join(scratch, `krb5cc_${uid}`))).rejects.toThrow(/credentials/)
+    // The send directory is made on first use, private.
+    const dir = join(tmp, `claude-telegram-${uid}`)
+    expect(statSync(dir).mode & 0o777).toBe(0o700)
+    writeFileSync(join(dir, 'report.txt'), 'x')
+    expect(await send(join(dir, 'report.txt'))).toMatch(/sent/)
+    // A link is judged by what it points to, and that is what goes out.
+    symlinkSync(join(tmp, 'other.txt'), join(dir, 'link.txt'))
+    await expect(send(join(dir, 'link.txt'))).rejects.toThrow(/copy the file there first/)
+    symlinkSync(join(scratch, 'chart.png'), join(dir, 'pic.png'))
+    expect(await send(join(dir, 'pic.png'))).toMatch(/sent/)
+    expect(tg.sent('sendPhoto')).toHaveLength(2)
+    expect(tg.sent('sendDocument')).toHaveLength(1)
+  })
+
+  test('the working directory is the one in the session file of its own Claude Code', async () => {
+    const mine = mkdtempSync(join(tmpdir(), 'tg-mine-'))
+    const inherited = mkdtempSync(join(tmpdir(), 'tg-inherited-'))
+    const pid = '424242'
+    await boot(allowlist, { CLAUDE_PROJECT_DIR: inherited, TELEGRAM_CLAUDE_PID: pid })
+    const sessions = join(ch.stateDir, 'claude-config', 'sessions')
+    mkdirSync(sessions, { recursive: true })
+    writeFileSync(join(sessions, `${pid}.json`), JSON.stringify({ cwd: mine }))
+    writeFileSync(join(mine, 'a.txt'), 'x')
+    writeFileSync(join(inherited, 'b.txt'), 'x')
+    expect(await ch.tool('reply', { chat_id: String(OWNER), text: '', files: [join(mine, 'a.txt')] })).toMatch(/sent/)
+    await expect(ch.tool('reply', { chat_id: String(OWNER), text: '', files: [join(inherited, 'b.txt')] })).rejects.toThrow(/copy the file there first/)
+  })
+
   test('reply sends photos and documents as one album each', async () => {
-    await boot(allowlist)
-    const dir = join(tmpdir(), `tg-album-${Date.now()}`)
-    mkdirSync(dir, { recursive: true })
+    const dir = mkdtempSync(join(tmpdir(), 'tg-album-'))
+    await boot(allowlist, { CLAUDE_PROJECT_DIR: dir })
     const files = ['a.png', 'b.jpg', 'c.txt', 'd.pdf'].map(n => join(dir, n))
     for (const f of files) writeFileSync(f, 'x')
     expect(await ch.tool('reply', { chat_id: String(OWNER), text: 'files', files })).toMatch(/sent/)
@@ -508,9 +548,8 @@ describe('tools', () => {
   })
 
   test('reply with files and no text sends just the files', async () => {
-    await boot(allowlist)
-    const dir = join(tmpdir(), `tg-files-only-${Date.now()}`)
-    mkdirSync(dir, { recursive: true })
+    const dir = mkdtempSync(join(tmpdir(), 'tg-files-only-'))
+    await boot(allowlist, { CLAUDE_PROJECT_DIR: dir })
     const f = join(dir, 'report.txt')
     writeFileSync(f, 'x')
     expect(await ch.tool('reply', { chat_id: String(OWNER), text: '', files: [f] })).toMatch(/sent/)
@@ -521,9 +560,8 @@ describe('tools', () => {
   })
 
   test('reply with caption sends the picture and its text as one message', async () => {
-    await boot(allowlist)
-    const dir = join(tmpdir(), `tg-caption-${Date.now()}`)
-    mkdirSync(dir, { recursive: true })
+    const dir = mkdtempSync(join(tmpdir(), 'tg-caption-'))
+    await boot(allowlist, { CLAUDE_PROJECT_DIR: dir })
     const pic = join(dir, 'cover.jpg')
     const doc = join(dir, 'notes.txt')
     writeFileSync(pic, 'x')
@@ -913,6 +951,7 @@ describe('/doctor', () => {
     expect(textOf(msg)).toContain('Bot @test_bot')
     expect(textOf(msg)).toContain('- ✅ Group -100123: only the 1 person allowed in direct messages\n')
     expect(textOf(msg)).toContain('- ✅ .env (bot token) is private')
+    expect(textOf(msg)).toMatch(/reply can attach files from: .*~\/inbox/)
   })
 
   test('strangers get nothing', async () => {

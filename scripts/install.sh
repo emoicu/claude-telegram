@@ -239,6 +239,8 @@ EOF
   # Quoted for sh, with % doubled for systemd: paths may hold spaces or %.
   q_tmux="\"$(printf '%s' "$tmux_bin" | sed 's/%/%%/g')\""
   q_log="\"$(printf '%s' "$STATE_DIR/router/router.log" | sed 's/%/%%/g')\""
+  # A whole unit file value, quoted with % doubled: sd "PATH=$path".
+  sd() { printf '"%s"' "$(printf '%s' "$1" | sed 's/%/%%/g')"; }
   mkdir -p "$UNIT_DIR"
   cat >"$UNIT_DIR/$TMUX_UNIT" <<EOF
 # Written by claude-telegram's install.sh --service.
@@ -254,7 +256,7 @@ Description=tmux session for the Claude Code Telegram sessions
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-Environment=PATH=$path
+Environment=$(sd "PATH=$path")
 Environment=LANG=C.UTF-8
 ExecStart=/bin/sh -c '$q_tmux has-session -t =claude 2>/dev/null && exit 0; $q_tmux -u new-session -d -s claude -n log tail -n 50 -F $q_log && touch %t/claude-telegram-tmux.owned'
 ExecStop=/bin/sh -c '[ -e %t/claude-telegram-tmux.owned ] || exit 0; rm -f %t/claude-telegram-tmux.owned; $q_tmux kill-session -t =claude 2>/dev/null; exit 0'
@@ -269,11 +271,11 @@ After=$TMUX_UNIT
 StartLimitIntervalSec=0
 
 [Service]
-Environment=PATH=$path
+Environment=$(sd "PATH=$path")
 Environment=LANG=C.UTF-8
 Environment=TELEGRAM_SUPERVISOR_TMUX_UNIT=$TMUX_UNIT
-${CLAUDE_CONFIG_DIR:+Environment=CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR}
-ExecStart=$SERVICE_DIR/launcher.sh
+${CLAUDE_CONFIG_DIR:+Environment=$(sd "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR")}
+ExecStart=$(sd "$SERVICE_DIR/launcher.sh")
 Restart=always
 RestartSec=5
 # 75: another router or supervisor is running; restarting would not help.

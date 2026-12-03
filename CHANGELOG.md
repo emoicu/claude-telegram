@@ -2,6 +2,21 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.15.1] - 2026-12-03
+
+Fixes from the third outside review, of 1.15.0.
+
+### Security
+
+- **`reply` no longer attaches from all of `/tmp`.** Other programs keep credentials there (Kerberos tickets, for one) that Claude Code asks before Claude reads. Of the temp directory only Claude Code's own (`<tmp>/claude-<uid>`, where the scratchpad lives) and the plugin's send directory (`<tmp>/claude-telegram-<uid>`, made with 700) are allowed now. Files of other users and `krb5cc_*` are refused too, and so is the directory `CLAUDE_CONFIG_DIR` points to, like `~/.claude`.
+- **The working directory comes from the session's own Claude Code**: the cwd in its session file, then `CLAUDE_PROJECT_DIR`. With several Claude setups on one machine, that variable can be missing or inherited from another session. `/doctor` lists the directories `reply` attaches from.
+- **`reply` sends the file it checked**: the resolved path, so a link swapped after the check does not change what goes out.
+- **A connected session keeps its connection.** A hello naming a session whose server is still connected is refused. The check in 1.15.0 uses the pid the process gives, which a program of the same user can fake: it guards against mistakes, not against such a program, which could read the bot token anyway. SECURITY.md says so now; 1.15.0 claimed more.
+
+### Fixed
+
+- `install.sh --service` quotes the paths in the router unit too (`ExecStart`, `PATH`, `CLAUDE_CONFIG_DIR`).
+
 ## [1.15.0] - 2026-12-03
 
 Fixes from the extended outside review (code the earlier reviews had not read).

@@ -32,12 +32,12 @@
  *   TELEGRAM_SUPERVISOR_QUICK_SECS, _STABLE_SECS, _POLL_MS, _PAUSE_MS, _DIR   for tests
  */
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 /** Bump when this file changes; installed copies update to a higher one. */
-export const SUPERVISOR_VERSION = 2
+export const SUPERVISOR_VERSION = 3
 
 /** Exit code for "another supervisor or router is running": not restarted. */
 export const CONFLICT = 75
@@ -103,7 +103,14 @@ function alive(pid: number): boolean {
   }
   // kill -0 succeeds on a zombie too.
   const state = readText(`/proc/${pid}/stat`)?.split(') ')[1]?.[0]
-  return state !== 'Z'
+  if (state !== 'Z') return true
+  // A multi-threaded process (Bun) whose main thread has exited shows Z while
+  // its other threads are still exiting and still hold its files (sockets).
+  try {
+    return readdirSync(`/proc/${pid}/task`).length > 1
+  } catch {
+    return false
+  }
 }
 
 // ---- messages --------------------------------------------------------------
@@ -268,6 +275,9 @@ async function stopOrphanRouter(): Promise<void> {
   for (let i = 0; i < 100 && alive(pid); i++) await Bun.sleep(100)
   if (alive(pid)) process.kill(pid, 'SIGKILL')
   rmSync(ROUTER_PID, { force: true })
+  // Its socket can outlive the process a moment; it would look like another
+  // router and keep this supervisor from starting (exit 75, not restarted).
+  for (let i = 0; i < 50 && (await routerListening()); i++) await Bun.sleep(100)
 }
 
 /** Why this supervisor must not run, if another one or a router runs. */

@@ -2,6 +2,12 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.15.2] - 2026-12-03
+
+### Fixed
+
+- **The service supervisor takes over reliably after it was killed.** Taking over from a killed supervisor, it stops the router left running, but went on before that router's socket had closed: a Bun process looks gone (its main thread a zombie) while its other threads still exit and hold the socket. The new supervisor then took it for another router and exited with 75, which the service does not restart, leaving the bot offline until restarted by hand. It now waits until the process and its threads are gone and the socket no longer answers. Seen as a flaky CI test; the supervisor copy updates itself (version 3).
+
 ## [1.15.1] - 2026-12-03
 
 Fixes from the third outside review, of 1.15.0.

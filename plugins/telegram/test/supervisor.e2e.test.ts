@@ -38,12 +38,13 @@ function env(extra: Record<string, string> = {}): Record<string, string> {
 }
 
 /** A plugin version directory with the fake router in it. */
-function version(name: string, opts: { crash?: boolean; listen?: boolean; supervisor?: string } = {}): string {
+function version(name: string, opts: { crash?: boolean; listen?: boolean; linger?: boolean; supervisor?: string } = {}): string {
   const root = join(dir, 'plugins', name)
   mkdirSync(join(root, 'service'), { recursive: true })
   copyFileSync(join(import.meta.dir, 'fake-router.ts'), join(root, 'router.ts'))
   if (opts.crash) writeFileSync(join(root, 'crash'), '')
   if (opts.listen) writeFileSync(join(root, 'listen'), '')
+  if (opts.linger) writeFileSync(join(root, 'linger'), '')
   if (opts.supervisor) writeFileSync(join(root, 'service', 'supervisor.ts'), opts.supervisor)
   return root
 }
@@ -168,6 +169,21 @@ describe.skipIf(!HAS_TMUX)('supervisor', () => {
     expect(second.exitCode).toBeNull()
     expect(() => process.kill(orphan, 0)).toThrow()
     expect(read(join(svc, 'supervisor.log'))).toContain(`stopping router pid ${orphan}`)
+  }, 20_000)
+
+  test('waits for the socket of the router it stopped to close, rather than taking it for another router', async () => {
+    install(version('v1', { linger: true }))
+    const first = supervisor()
+    await until('v1 to run', () => runs().length === 1)
+    const sock = join(dir, 'state', 'router.sock')
+    await until('the router socket', () => existsSync(sock))
+    await Bun.sleep(200) // the helper is listening
+    first.kill('SIGKILL')
+    await first.exited
+    const second = supervisor()
+    await until('v1 to run again', () => runs().length === 2)
+    expect(second.exitCode).toBeNull()
+    expect(read(join(svc, 'supervisor.log'))).not.toContain('not starting')
   }, 20_000)
 
   test('does not start beside another supervisor', async () => {

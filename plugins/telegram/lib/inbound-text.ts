@@ -24,7 +24,13 @@ export function describeMessage(msg: Any): string | undefined {
   }
   if (msg.location) {
     const l = msg.location
-    const live = typeof l.live_period === 'number' ? `, live location shared for ${Math.round(l.live_period / 60)} min` : ''
+    // 0x7FFFFFFF is Telegram's "until I stop sharing".
+    const live =
+      typeof l.live_period !== 'number'
+        ? ''
+        : l.live_period >= 0x7fffffff
+          ? ', live location shared until stopped'
+          : `, live location shared for ${Math.round(l.live_period / 60)} min`
     return `(location: ${coord(l.latitude)}, ${coord(l.longitude)}${live})`
   }
   if (msg.contact) {

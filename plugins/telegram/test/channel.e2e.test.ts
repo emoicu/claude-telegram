@@ -165,6 +165,43 @@ describe('photos', () => {
   })
 })
 
+describe('order in a group', () => {
+  test("another member's question does not overtake a photo still downloading", async () => {
+    await boot(
+      { ...allowlist, groups: { [String(GROUP)]: { requireMention: false, allowFrom: [String(OWNER), String(MEMBER)] } } },
+      { TELEGRAM_DOWNLOAD_RETRY_MS: '400' },
+    )
+    tg.serveFile('gp1', { file_path: 'photos/g.jpg', file_unique_id: 'G1', content: 'JPEGDATA' })
+    tg.failDownloads('photos/g.jpg', 1)
+    tg.group(GROUP, OWNER, '', { text: undefined, photo: [{ file_id: 'gp1', file_unique_id: 'G1', width: 10, height: 10 }] })
+    tg.group(GROUP, MEMBER, 'what is this?')
+    await ch.waitNotification('notifications/claude/channel', p => p.content === 'what is this?')
+    const got = ch.notifications.filter(n => n.method === 'notifications/claude/channel').map(n => n.params)
+    expect(got.map(p => p.content)).toEqual(['(photo)', 'what is this?'])
+    expect(readFileSync(got[0]!.meta.image_path, 'utf8')).toBe('JPEGDATA')
+  })
+})
+
+describe('replies in groups', () => {
+  const groupAccess = { ...allowlist, groups: { [String(GROUP)]: { requireMention: false, allowFrom: [String(OWNER)] } } }
+  const root = { message_id: 50, date: 0, chat: { id: GROUP, type: 'supergroup', title: 'G' }, from: { id: MEMBER, is_bot: false, first_name: 'M' }, text: 'the root' }
+
+  test('in an ordinary supergroup a reply to the root of a reply thread keeps its context', async () => {
+    await boot(groupAccess)
+    tg.group(GROUP, OWNER, 'what about this?', { message_thread_id: 50, reply_to_message: root })
+    const n = await ch.waitNotification('notifications/claude/channel', p => p.content === 'what about this?')
+    expect(n.meta.reply_to_message_id).toBe('50')
+    expect(n.meta.reply_to_text).toBe('the root')
+  })
+
+  test('in a forum topic the reply to the topic itself is not a quote', async () => {
+    await boot(groupAccess)
+    tg.group(GROUP, OWNER, 'in the topic', { message_thread_id: 50, is_topic_message: true, reply_to_message: root })
+    const n = await ch.waitNotification('notifications/claude/channel', p => p.content === 'in the topic')
+    expect(n.meta.reply_to_message_id).toBeUndefined()
+  })
+})
+
 describe('other kinds of message', () => {
   test('a location, a contact and a rich message arrive as text; a service message does not', async () => {
     await boot(allowlist, { TELEGRAM_BURST_MS: '0' })
@@ -458,6 +495,21 @@ describe('permission relay', () => {
     tg.dm(OWNER, 'yes fghij')
     expect(await ch.waitNotification('notifications/claude/channel/permission')).toEqual({ request_id: 'fghij', behavior: 'allow' })
     expect(ch.notifications.some(n => n.method === 'notifications/claude/channel')).toBe(false)
+  })
+
+  test('a "yes <code>" waits for the messages sent before it, even a photo still downloading', async () => {
+    await boot(allowlist, { TELEGRAM_DOWNLOAD_RETRY_MS: '400' })
+    request('fghij')
+    tg.serveFile('pp1', { file_path: 'photos/p.jpg', file_unique_id: 'P1', content: 'JPEGDATA' })
+    tg.failDownloads('photos/p.jpg', 1)
+    tg.dm(OWNER, '', { text: undefined, photo: [{ file_id: 'pp1', file_unique_id: 'P1', width: 10, height: 10 }] })
+    tg.dm(OWNER, 'careful, not prod')
+    tg.dm(OWNER, 'yes fghij')
+    await ch.waitNotification('notifications/claude/channel/permission')
+    const order = ch.notifications
+      .filter(n => n.method.startsWith('notifications/claude/channel'))
+      .map(n => (n.method.endsWith('permission') ? 'verdict' : n.params.content))
+    expect(order).toEqual(['(photo)\ncareful, not prod', 'verdict'])
   })
 
   test('a "yes <code>" from a group member outside allowFrom is only a message', async () => {

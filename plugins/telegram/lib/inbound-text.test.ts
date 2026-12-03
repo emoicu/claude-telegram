@@ -7,6 +7,9 @@ describe('describeMessage', () => {
     expect(describeMessage({ location: { latitude: 1, longitude: 2, live_period: 900 } })).toBe(
       '(location: 1.000000, 2.000000, live location shared for 15 min)',
     )
+    expect(describeMessage({ location: { latitude: 1, longitude: 2, live_period: 0x7fffffff } })).toBe(
+      '(location: 1.000000, 2.000000, live location shared until stopped)',
+    )
     expect(
       describeMessage({
         location: { latitude: 1, longitude: 2 },

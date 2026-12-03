@@ -2,6 +2,20 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.13.1] - 2026-12-03
+
+### Fixed
+
+- Messages of a chat reach Claude in the order they came, whoever sent them: a question from another group member, or a "yes <code>" permission answer, no longer overtakes a photo still downloading. Each chat now has one lane instead of one per sender.
+- A text over 4096 characters (a long rich message turned into text) is no longer taken for a piece of a split paste, so the next message is not glued to its last sentence.
+- A photo download that timed out is not tried again (one stuck file used to hold the sender's later messages for minutes); a 429 waits as long as Telegram asks; a failed response's connection is released at once.
+- At shutdown, messages still being prepared get a second to join their batch before it goes; any left over are logged.
+- A live location shared until stopped reads "until stopped" instead of millions of minutes.
+- An empty `TELEGRAM_FILE_REPLY_CHARS` means the default instead of turning automatic file replies off.
+- In an ordinary supergroup, a reply to the first message of a reply thread keeps its reply context (and the photo or file in it); only in forum topics is the reply to the topic itself dropped.
+- Dependency audit: cross-spawn 7.0.6 → 7.1.0 (GHSA-ghv9-86vm-4v8m, Windows only), which had been failing CI.
+- The README version badge reads the version from `plugin.json` instead of a fixed 1.7.2.
+
 ## [1.13.0] - 2026-12-03
 
 ### Added

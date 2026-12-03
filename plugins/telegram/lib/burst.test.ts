@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { burstGap, type BurstItem, createBurster, FRAGMENT_CHARS, MAX_MESSAGES, MAX_WAIT_MS, mergeBurst } from './burst'
+import { burstGap, type BurstItem, createBurster, FRAGMENT_CHARS, isFragment, MAX_MESSAGES, MAX_WAIT_MS, mergeBurst, TEXT_MAX_CHARS } from './burst'
 
 const item = (id: number, content: string, meta: Record<string, string> = {}): BurstItem => ({
   content,
@@ -68,6 +68,15 @@ describe('mergeBurst', () => {
   test('a split paste joins back whole', () => {
     const long = 'x'.repeat(FRAGMENT_CHARS)
     expect(mergeBurst([item(1, long), item(2, 'y')]).content).toBe(`${long}y`)
+  })
+
+  test('text longer than one Telegram message is no piece of a paste', () => {
+    expect(isFragment('x'.repeat(FRAGMENT_CHARS - 1))).toBe(false)
+    expect(isFragment('x'.repeat(TEXT_MAX_CHARS))).toBe(true)
+    const rich = 'x'.repeat(TEXT_MAX_CHARS + 1)
+    expect(isFragment(rich)).toBe(false)
+    expect(burstGap({ kind: 'text', text: rich, textGapMs: 300 })).toBe(300)
+    expect(mergeBurst([item(1, rich), item(2, 'summarize this')]).content).toBe(`${rich}\nsummarize this`)
   })
 
   test('a photo that could not be downloaded is reported for the batch', () => {
@@ -178,6 +187,21 @@ describe('createBurster', () => {
     b.add('k', '1', item(1, 'a', { reply_to_message_id: '7' }), 300)
     b.add('k', '1', item(2, '(video)', { reply_to_message_id: '8' }), undefined, { joinWaiting: true })
     expect(out.map(o => o.content)).toEqual(['a', '(video)'])
+  })
+
+  test('settle waits for running steps, up to a limit', async () => {
+    const out: BurstItem[] = []
+    const b = createBurster({ deliver: i => out.push(i) })
+    expect(await b.settle(50)).toBe(0)
+    b.inOrder('k', async () => {
+      await Bun.sleep(20)
+      b.add('k', '1', item(1, '(photo)'), 500)
+    })
+    expect(await b.settle(1000)).toBe(0)
+    b.flushAll()
+    expect(out.map(o => o.content)).toEqual(['(photo)'])
+    b.inOrder('k', () => Bun.sleep(1000))
+    expect(await b.settle(20)).toBe(1)
   })
 
   test('hold keeps the batch waiting for a message being prepared', () => {

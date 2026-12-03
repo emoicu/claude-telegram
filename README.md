@@ -5,7 +5,7 @@
 **Drive Claude Code from Telegram: chat with your sessions, watch them work, and steer them from your phone.**
 
 [![test](https://github.com/emoicu/claude-telegram/actions/workflows/test.yml/badge.svg)](https://github.com/emoicu/claude-telegram/actions/workflows/test.yml)
-[![version](https://img.shields.io/badge/version-1.7.2-blue)](plugins/telegram/.claude-plugin/plugin.json)
+[![version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Femoicu%2Fclaude-telegram%2Fmain%2Fplugins%2Ftelegram%2F.claude-plugin%2Fplugin.json&query=%24.version&label=version&color=blue)](plugins/telegram/.claude-plugin/plugin.json)
 [![license](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-channel%20plugin-d97757)](https://docs.claude.com/en/docs/claude-code)
 [![Bun](https://img.shields.io/badge/runtime-Bun-black)](https://bun.sh)
@@ -194,8 +194,8 @@ Everything is optional; set variables in `~/.claude/channels/telegram/.env` or t
 | `TELEGRAM_NOTIFY` | on | `off` disables the terminal-prompt notice and failure alerts |
 | `TELEGRAM_CONTEXT_WINDOW` | — | Context size in tokens, to show usage as a percentage |
 | `TELEGRAM_INBOX_KEEP_DAYS` | 30 | Delete downloaded files older than this (`0` keeps all) |
-| `TELEGRAM_FILE_REPLY_CHARS` | 12000 | Text and MarkdownV2 replies longer than this many characters, and rich replies longer than one rich message, go as a `.md` file (`0`: only when Claude passes `as_file`) |
-| `TELEGRAM_DOWNLOAD_RETRY_MS` | 2000,5000 | Waits in ms before trying a failed file download again (connection dropped, 5xx or 429); empty: no retries |
+| `TELEGRAM_FILE_REPLY_CHARS` | 12000 | Text and MarkdownV2 replies longer than this many characters, and rich replies longer than one rich message, go as a `.md` file (`0`: only when Claude passes `as_file`; empty: the default) |
+| `TELEGRAM_DOWNLOAD_RETRY_MS` | 2000,5000 | Waits in ms before trying a failed file download again (connection dropped, 5xx or 429, which also waits as long as Telegram asks); a download that timed out is not retried; empty: no retries |
 | `TELEGRAM_BURST_MS` | 300 | Quiet window in ms after which a burst of texts, photos and files from one sender goes to Claude as one message (`0`: each on its own; pieces of a long paste still join) |
 | `TELEGRAM_CHANNEL_MODE` | auto | `always` / `never` override channel-only polling |
 | `TELEGRAM_API_ROOT` | `https://api.telegram.org` | Bot API base URL, for a self-hosted Bot API server (the tests point it at a fake one) |
@@ -234,7 +234,7 @@ Based on upstream plugin v0.0.7 (commit `b5b01ac`); the latest upstream change t
 <summary>Full list of changes</summary>
 
 - **Quote-reply context**: inbound messages carry `reply_to_message_id`, `reply_to_user` and `reply_to_text` when the user replies to or quotes a message. When that message has a photo, it is downloaded at that moment and passed as `reply_to_image_path`; any other file is named by `reply_to_attachment_kind`, `reply_to_attachment_file_id` and `reply_to_attachment_name`, for `download_attachment` to fetch when needed.
-- **Burst joining**: texts, photos and documents one sender sends in quick succession reach Claude as one message (`lib/burst.ts`), with `message_ids`, `image_paths` and `attachment_file_ids` listing every part. Timings follow OpenClaw's Telegram inbound debounce: 300 ms for text, 500 ms for files, 1.5 s after a piece of a split paste, at most 12 messages, 50,000 characters and 7.5 s per batch. A voice note, audio, video or sticker goes at once, together with the waiting batch, so a comment and the clip after it (a forward with a comment) arrive as one, as Hermes pairs them; a command goes alone, after the batch.
+- **Burst joining**: texts, photos and documents one sender sends in quick succession reach Claude as one message (`lib/burst.ts`), with `message_ids`, `image_paths` and `attachment_file_ids` listing every part. Every message of a chat goes through one lane, so a photo still downloading is overtaken neither by the sender's next text nor by another member's message nor by a "yes <code>" permission answer. Only a text of 4000 to 4096 characters counts as a piece of a split paste. Timings follow OpenClaw's Telegram inbound debounce: 300 ms for text, 500 ms for files, 1.5 s after a piece of a split paste, at most 12 messages, 50,000 characters and 7.5 s per batch. A voice note, audio, video or sticker goes at once, together with the waiting batch, so a comment and the clip after it (a forward with a comment) arrive as one, as Hermes pairs them; a command goes alone, after the batch.
 - **Every kind of message**: locations, venues, contacts, dice, polls, checklists, stories, games and rich messages, which the upstream plugin drops, reach Claude as text (`lib/inbound-text.ts`); a rich message keeps its headings, lists, tables and links as Markdown-like text. Service messages are ignored.
 - **Download retries**: a photo or attachment download that fails at Telegram's end is tried again after 2 s and 5 s, as in Hermes. A photo that still could not be fetched sets `image_download_failed` (`reply_to_image_download_failed` for a replied-to one), so Claude says so instead of answering from the caption alone.
 - **Reply options**: `silent` sends without a sound; `link_preview: false` hides the preview card (worth it for private links, since Telegram fetches a link to preview it); `as_file` sends the text as a `.md` file, which very long replies do on their own (`lib/long-reply.ts`).

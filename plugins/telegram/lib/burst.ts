@@ -24,6 +24,13 @@ export const TEXT_GAP_MS = 300
 export const FILE_GAP_MS = 500
 export const FRAGMENT_GAP_MS = 1500
 export const FRAGMENT_CHARS = 4000
+/** Telegram's longest text message; a longer text did not come from a split paste. */
+export const TEXT_MAX_CHARS = 4096
+
+/** Could this text be a piece of a long paste Telegram split at its limit? */
+export function isFragment(text: string): boolean {
+  return text.length >= FRAGMENT_CHARS && text.length <= TEXT_MAX_CHARS
+}
 export const MAX_WAIT_MS = 7500
 export const MAX_MESSAGES = 12
 export const MAX_CHARS = 50_000
@@ -58,7 +65,7 @@ export function burstGap(m: {
 }): number | undefined {
   if (m.kind === 'other') return undefined
   if (m.kind === 'text' && m.text.startsWith('/')) return undefined
-  const fragment = m.kind === 'text' && m.text.length >= FRAGMENT_CHARS
+  const fragment = m.kind === 'text' && isFragment(m.text)
   if (fragment || m.afterFragment) return Math.max(m.textGapMs, FRAGMENT_GAP_MS)
   if (m.textGapMs <= 0) return undefined
   return m.kind === 'file' ? Math.max(m.textGapMs, FILE_GAP_MS) : m.textGapMs
@@ -76,7 +83,7 @@ export function mergeBurst(items: BurstItem[]): BurstItem {
   if (items.length === 1) return items[0]!
   let content = ''
   items.forEach((item, i) => {
-    if (i > 0) content += items[i - 1]!.content.length >= FRAGMENT_CHARS ? '' : '\n'
+    if (i > 0) content += isFragment(items[i - 1]!.content) ? '' : '\n'
     content += item.content
   })
   const meta: Record<string, string> = { ...items.at(-1)!.meta }
@@ -114,8 +121,9 @@ export function createBurster(opts: {
   const clearTimer = opts.clearTimer ?? ((t: unknown) => clearTimeout(t as ReturnType<typeof setTimeout>))
   const onError = opts.onError ?? (() => {})
   const pending = new Map<string, Pending>()
-  // Each sender's lane: the tail of the chain of its messages' steps, so a
-  // photo still downloading is not overtaken by the text sent after it.
+  // Each lane (server.ts keeps one per chat): the tail of the chain of its
+  // messages' steps, so a photo still downloading is not overtaken by a text
+  // sent after it, by the same sender or anyone else in the chat.
   const lanes = new Map<string, Promise<void>>()
 
   const deliver = (item: BurstItem) => {
@@ -146,7 +154,7 @@ export function createBurster(opts: {
     /** Does the sender's waiting batch end in a piece of a long paste? */
     afterFragment(key: string): boolean {
       const last = pending.get(key)?.items.at(-1)
-      return last !== undefined && last.content.length >= FRAGMENT_CHARS
+      return last !== undefined && isFragment(last.content)
     },
     /**
      * Runs a step after every step the sender's earlier messages started, so
@@ -209,6 +217,22 @@ export function createBurster(opts: {
     /** Every batch of the chat, now: an answer to a permission prompt must not overtake text sent before it. */
     flushChat(chat: string): void {
       for (const [k, p] of [...pending]) if (p.chat === chat) flush(k)
+    },
+    /**
+     * Waits up to ms for the steps still running in any lane (a photo
+     * downloading), so they reach their batch before shutdown flushes it.
+     * Resolves how many lanes were still busy when the time ran out.
+     */
+    async settle(ms: number): Promise<number> {
+      const busy = [...lanes.values()]
+      if (busy.length === 0) return 0
+      let timer: unknown
+      const timeout = new Promise<void>(resolve => {
+        timer = setTimer(resolve, ms)
+      })
+      await Promise.race([Promise.allSettled(busy), timeout])
+      clearTimer(timer)
+      return lanes.size
     },
     /** Every waiting batch, now: the server is stopping. */
     flushAll(): void {

@@ -405,8 +405,9 @@ const RICH_LIMIT = 32768
 // and rich ones longer than one rich message, go as a .md file
 // (lib/long-reply.ts); 0 never sends one unless asked to.
 const FILE_REPLY_LIMIT = (() => {
-  const n = Number(process.env.TELEGRAM_FILE_REPLY_CHARS ?? FILE_REPLY_CHARS)
-  return Number.isFinite(n) && n >= 0 ? n : FILE_REPLY_CHARS
+  const raw = process.env.TELEGRAM_FILE_REPLY_CHARS?.trim()
+  const n = Number(raw)
+  return raw && Number.isFinite(n) && n >= 0 ? n : FILE_REPLY_CHARS
 })()
 
 const STEP_ALIASES: Record<string, Step['state']> = { pending: 'todo', in_progress: 'doing', completed: 'done', cancelled: 'skipped' }
@@ -1004,12 +1005,6 @@ function shutdown(): void {
   if (shuttingDown) return
   shuttingDown = true
   log.info('shutting down')
-  // Messages still waiting to be joined go now (LOCAL PATCH: lib/burst.ts).
-  try {
-    bursts.flushAll()
-  } catch (err) {
-    ignored('hand on waiting messages at shutdown', err)
-  }
   try {
     if (parseInt(readFileSync(PID_FILE, 'utf8'), 10) === process.pid) rmSync(PID_FILE)
   } catch (err) {
@@ -1018,7 +1013,19 @@ function shutdown(): void {
   // bot.stop() signals the poll loop to end; the current getUpdates request
   // may take up to its long-poll timeout to return. Force-exit after 2s.
   setTimeout(() => process.exit(0), 2000)
-  void Promise.resolve(bot.stop()).finally(() => process.exit(0))
+  void (async () => {
+    // LOCAL PATCH: messages still being prepared (a photo downloading) get
+    // up to a second to join their batch, then every waiting batch goes
+    // (lib/burst.ts). What could not finish is logged, not silently lost.
+    try {
+      const busy = await bursts.settle(1000)
+      if (busy > 0) log.warn(`shutting down with ${busy} chat(s) still preparing a message; it was not handed on`)
+      bursts.flushAll()
+    } catch (err) {
+      ignored('hand on waiting messages at shutdown', err)
+    }
+    await bot.stop()
+  })().finally(() => process.exit(0))
 }
 process.stdin.on('end', shutdown)
 process.stdin.on('close', shutdown)
@@ -1565,7 +1572,8 @@ bot.on('message:photo', async ctx => {
 
 // LOCAL PATCH: a file download that fails at Telegram's end (a dropped
 // connection, a 5xx or a 429) is tried again after each of these waits in ms,
-// as Hermes does. A 4xx other than 429 (the file is gone) is not retried.
+// as Hermes does. A 4xx other than 429 (the file is gone) and a download that
+// timed out are not retried.
 const DOWNLOAD_RETRY_MS = (process.env.TELEGRAM_DOWNLOAD_RETRY_MS ?? '2000,5000')
   .split(',')
   .filter(s => s.trim() !== '')
@@ -1578,15 +1586,24 @@ async function fetchFile(filePath: string): Promise<Buffer> {
   for (let attempt = 0; ; attempt++) {
     let failure: Error
     let retryable = true
+    let waitAtLeast = 0
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(120_000) })
       if (res.ok) return Buffer.from(await res.arrayBuffer())
+      // Free the connection now rather than when the body is collected.
+      await res.body?.cancel().catch(() => {})
       failure = new Error(`download failed: HTTP ${res.status}`)
       retryable = res.status >= 500 || res.status === 429
+      // Wait as long as a rate limit asks, up to a minute.
+      const after = Number(res.headers.get('retry-after'))
+      if (res.status === 429 && Number.isFinite(after) && after > 0) waitAtLeast = Math.min(after, 60) * 1000
     } catch (err) {
       failure = err instanceof Error ? err : new Error(String(err))
+      // A download that hung for the whole timeout is not tried again: the
+      // sender's later messages wait behind it.
+      if (failure.name === 'TimeoutError') retryable = false
     }
-    const delay = DOWNLOAD_RETRY_MS[attempt]
+    const delay = DOWNLOAD_RETRY_MS[attempt] === undefined ? undefined : Math.max(DOWNLOAD_RETRY_MS[attempt]!, waitAtLeast)
     if (!retryable || delay === undefined) throw failure
     log.warn(`${failure.message}, trying again in ${delay} ms`)
     await new Promise(r => setTimeout(r, delay))
@@ -1741,16 +1758,23 @@ async function handleInbound(
   // global allowFrom may answer: gate() also lets through group members
   // allowed only by that group's allowFrom, and for them the text is an
   // ordinary message.
+  // LOCAL PATCH: one lane per chat (and topic): every message of the chat,
+  // whoever sent it, reaches Claude in the order it came, even while an
+  // earlier one is still downloading a photo (lib/burst.ts).
+  const laneKey = `${chat_id}:${ctx.message?.message_thread_id ?? ''}`
   const permMatch = PERMISSION_REPLY_RE.exec(text)
   if (permMatch && access.allowFrom.includes(String(from.id))) {
-    // Text sent before the answer reaches Claude first.
-    bursts.flushChat(chat_id)
-    void mcp.notification({
-      method: 'notifications/claude/channel/permission',
-      params: {
-        request_id: permMatch[2]!.toLowerCase(),
-        behavior: permMatch[1]!.toLowerCase().startsWith('y') ? 'allow' : 'deny',
-      },
+    // Text sent before the answer, including a message whose photo is still
+    // downloading, reaches Claude first: the answer waits its turn in the lane.
+    bursts.inOrder(laneKey, () => {
+      bursts.flushChat(chat_id)
+      void mcp.notification({
+        method: 'notifications/claude/channel/permission',
+        params: {
+          request_id: permMatch[2]!.toLowerCase(),
+          behavior: permMatch[1]!.toLowerCase().startsWith('y') ? 'allow' : 'deny',
+        },
+      })
     })
     if (msgId != null) {
       const emoji = permMatch[1]!.toLowerCase().startsWith('y') ? '✅' : '❌'
@@ -1785,7 +1809,9 @@ async function handleInbound(
   // LOCAL PATCH: in a forum topic every message "replies" to the topic's
   // creation message; that is not a quote, so drop it.
   const rawReply = ctx.message?.reply_to_message
-  const replyMsg = rawReply && (rawReply.forum_topic_created || rawReply.message_id === ctx.message?.message_thread_id)
+  // Only in a topic: in an ordinary supergroup message_thread_id names the
+  // root of a reply thread, and a reply to that root is a real reply.
+  const replyMsg = rawReply && (rawReply.forum_topic_created || (ctx.message?.is_topic_message && rawReply.message_id === ctx.message?.message_thread_id))
     ? undefined
     : rawReply
   const replyQuote = (ctx.message as any)?.quote?.text as string | undefined
@@ -1803,12 +1829,12 @@ async function handleInbound(
   const replyFile = replyMsg && !replyPhotos ? repliedFile(replyMsg) : undefined
 
   // LOCAL PATCH: messages a sender sends in quick succession reach Claude as
-  // one (lib/burst.ts). Each sender's messages go through one lane, so a
-  // photo still downloading is not overtaken by the text sent after it.
+  // one (lib/burst.ts). Each chat's messages go through one lane (laneKey),
+  // so a photo still downloading is not overtaken by a text sent after it.
   const burstKey = `${chat_id}:${ctx.message?.message_thread_id ?? ''}:${from.id}`
   const burstKind = downloadImage || attachment?.kind === 'document' ? 'file' : attachment ? 'other' : 'text'
   if (downloadImage || replyPhotos) bursts.hold(burstKey, chat_id)
-  bursts.inOrder(burstKey, async () => {
+  bursts.inOrder(laneKey, async () => {
     const imagePath = downloadImage ? await downloadImage() : undefined
     const replyImagePath = replyPhotos ? await downloadPhoto(replyPhotos) : undefined
     // image_path goes in meta only — an in-content "[image attached — read: PATH]"

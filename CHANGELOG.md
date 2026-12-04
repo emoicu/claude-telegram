@@ -2,6 +2,12 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.15.4] - 2026-12-04
+
+### Fixed
+
+- **`/usage` closes its panel again.** While the settings panel that `/usage` opens is on screen, Claude Code marks the session "waiting" rather than idle, and since 1.15.0 the helper presses Escape only while idle, so the panel stayed open. Every later `/new`, `/usage`, `/model` or `/effort` then waited ten minutes for an idle session and gave up. The helper now also presses Escape while the session is waiting, but only when the screen shows that panel (its tab row and the "Esc to close" footer), never another dialog such as a permission prompt.
+
 ## [1.15.3] - 2026-12-04
 
 ### Fixed

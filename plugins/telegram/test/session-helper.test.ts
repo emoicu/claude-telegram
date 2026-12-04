@@ -7,7 +7,7 @@ import { join } from 'node:path'
 const dir = mkdtempSync(join(tmpdir(), 'session-helper-test-'))
 // Keep the helper's own state (log, language) away from the real one.
 process.env.TELEGRAM_STATE_DIR = dir
-const { acquireLock, inputBox, inputLine, linesAfterEcho, releaseLock } = await import('../helpers/tmux-session-helper.ts')
+const { acquireLock, inputBox, inputLine, linesAfterEcho, releaseLock, usagePanelOpen } = await import('../helpers/tmux-session-helper.ts')
 
 let n = 0
 const lockFile = () => join(dir, `lock-${n++}.lock`)
@@ -95,6 +95,23 @@ describe('reading the screen', () => {
     // A dialog in place of the box, or a box cut off at the bottom.
     expect(inputBox(' Switch model?\n ❯ 1. Yes')).toBeUndefined()
     expect(inputBox([rule, '❯ half a box'].join('\n'))).toBeUndefined()
+  })
+  test('the /usage panel is told apart from other dialogs', () => {
+    const panel = [
+      '▔▔▔▔▔▔▔▔',
+      '  Settings  Status   Config   Usage   Stats',
+      '',
+      '  Current session',
+      '  ██████        12% used',
+      '',
+      '  ←/→ to switch · f to fix 2 of 4 · d to show day · w to show week · Esc to close',
+      '',
+    ].join('\n')
+    expect(usagePanelOpen(panel)).toBe(true)
+    // A permission prompt: no tab row, and Esc cancels rather than closes.
+    expect(usagePanelOpen(['Bash command', '  rm -rf build', ' ❯ 1. Yes', '   2. No', 'Esc to cancel'].join('\n'))).toBe(false)
+    // The tab row alone, with something else under it, is not the open panel.
+    expect(usagePanelOpen(['  Settings  Status   Config   Usage', '────', '❯ '].join('\n'))).toBe(false)
   })
   test('a dialog counts only when it comes after the echo of the command', () => {
     const before = ['● the docs say "Switch model?" asks first', '❯ /model opus', '  ⎿  Set model to Opus'].join('\n')

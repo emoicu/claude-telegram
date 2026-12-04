@@ -266,6 +266,32 @@ async function jobNew(pane: string): Promise<void> {
   await send(t('helperNew'))
 }
 
+/**
+ * Whether the screen shows Claude Code's settings panel opened by /usage:
+ * its tab row (Settings, Status, Config, Usage) and, as its last line, the
+ * "Esc to close" footer. A permission prompt or another dialog has neither.
+ */
+export function usagePanelOpen(screen: string): boolean {
+  const lines = screen.split('\n').filter(l => l.trim())
+  return /Esc to close/.test(lines.at(-1) ?? '') && lines.some(l => /^\s*Settings\s+Status\s+Config\s+Usage\b/.test(l))
+}
+
+/**
+ * Close the /usage panel with Escape. While the panel is open Claude Code
+ * marks the session "waiting", not idle, so pressWhileIdle never pressed the
+ * key and the panel stayed open, keeping every later command waiting for an
+ * idle session. Escape is pressed while idle as before, or while waiting
+ * only when the screen shows the panel itself.
+ */
+function closeUsagePanel(pane: string): void {
+  const status = session()?.status
+  if (status === 'waiting' && usagePanelOpen(capture(pane))) {
+    tmux('send-keys', '-t', pane, 'Escape')
+    return
+  }
+  pressWhileIdle(pane, 'Escape', 'close /usage')
+}
+
 async function jobUsage(pane: string): Promise<void> {
   let text: string | undefined
   for (let attempt = 0; attempt < 2 && !text; attempt++) {
@@ -283,7 +309,7 @@ async function jobUsage(pane: string): Promise<void> {
     await typeCommand(pane, '/usage')
     await sleep(4000)
     const screen = capture(pane)
-    pressWhileIdle(pane, 'Escape', 'close /usage')
+    closeUsagePanel(pane)
     await sleep(1000)
     if (resized) {
       try {

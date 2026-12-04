@@ -104,6 +104,8 @@ export const en = {
   helperEffortInvalid: '⚠️ Invalid level. Options: {options}',
   helperSlowerNext: 'The new model re-reads the conversation, so the next reply may be slower.',
   helperBusy: '⚠️ The session stayed busy, so /{command} was not run. Try again later.',
+  helperInputCleared: '🧹 Cleared text left in the input line before {cmd}: {text}',
+  helperInputNotClear: '⚠️ /{command} was not run: the input line holds other text that could not be cleared ({text}). Clear it in the terminal and try again.',
   helperNeedsTmux: '⚠️ /{command} needs Claude Code running inside tmux.',
   helperError: '⚠️ /{command} failed: {error}',
   helperUnknownError: 'unknown error',

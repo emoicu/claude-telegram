@@ -104,6 +104,8 @@ export const zh: Messages = {
   helperEffortInvalid: '⚠️ 级别无效。可选：{options}',
   helperSlowerNext: '新模型要重新读一遍对话，所以下一条回复可能会慢一些。',
   helperBusy: '⚠️ 会话一直在忙，/{command} 没有执行，请稍后再试。',
+  helperInputCleared: '🧹 执行 {cmd} 前，清掉了输入框里没发出的文字：{text}',
+  helperInputNotClear: '⚠️ /{command} 没有执行：输入框里有清不掉的文字（{text}）。请到终端里清空后再试。',
   helperNeedsTmux: '⚠️ /{command} 需要 Claude Code 运行在 tmux 里。',
   helperError: '⚠️ /{command} 失败：{error}',
   helperUnknownError: '未知错误',

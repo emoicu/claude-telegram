@@ -2,6 +2,13 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.15.3] - 2026-12-04
+
+### Fixed
+
+- **`/new`, `/usage`, `/model` and `/effort` clear the input line first.** Text left in Claude Code's input box was run together with the command (`<leftover>/clear`), so the helper rightly did not press Enter, but the command never ran. That is how a stuck session stayed stuck: when the API refuses a prompt, Claude Code puts it back into the box, and `/new` from Telegram could not get past it. The helper now empties the box (every line of it) while the session is idle and tells the chat what it removed; at the terminal, ctrl+y brings the last of it back.
+- **The helper says why a command did not run.** It used to say the session stayed busy whenever a command was not run; it now says so only when that is true, and names text in the input line it could not clear.
+
 ## [1.15.2] - 2026-12-03
 
 ### Fixed

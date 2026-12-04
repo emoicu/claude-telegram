@@ -7,7 +7,7 @@ import { join } from 'node:path'
 const dir = mkdtempSync(join(tmpdir(), 'session-helper-test-'))
 // Keep the helper's own state (log, language) away from the real one.
 process.env.TELEGRAM_STATE_DIR = dir
-const { acquireLock, inputLine, linesAfterEcho, releaseLock } = await import('../helpers/tmux-session-helper.ts')
+const { acquireLock, inputBox, inputLine, linesAfterEcho, releaseLock } = await import('../helpers/tmux-session-helper.ts')
 
 let n = 0
 const lockFile = () => join(dir, `lock-${n++}.lock`)
@@ -83,6 +83,18 @@ describe('reading the screen', () => {
     expect(inputLine(`${screen}\n  ❯ /model   Set the AI model`)).toBe('/model sonnet')
     expect(inputLine('│ ❯ /usage   │')).toBe('/usage')
     expect(inputLine('no prompt here')).toBeUndefined()
+  })
+  test('the input box holds every line of a multi-line input, and only the box', () => {
+    const rule = '────────────────'
+    const multi = ['● ❯ quoted in a reply', rule, '❯ 刚刚发生什么了 first line', '  second line', rule, '  ⏵⏵ auto mode on'].join('\n')
+    expect(inputBox(multi)).toEqual(['刚刚发生什么了 first line', 'second line'])
+    expect(inputBox(screen)).toEqual(['/model sonnet'])
+    expect(inputBox([rule, '❯ Try "edit <filepath> to…"', rule, '  ❯ /model   Set the AI model'].join('\n'))).toEqual([
+      'Try "edit <filepath> to…"',
+    ])
+    // A dialog in place of the box, or a box cut off at the bottom.
+    expect(inputBox(' Switch model?\n ❯ 1. Yes')).toBeUndefined()
+    expect(inputBox([rule, '❯ half a box'].join('\n'))).toBeUndefined()
   })
   test('a dialog counts only when it comes after the echo of the command', () => {
     const before = ['● the docs say "Switch model?" asks first', '❯ /model opus', '  ⎿  Set model to Opus'].join('\n')

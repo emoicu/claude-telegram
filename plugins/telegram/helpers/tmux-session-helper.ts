@@ -110,6 +110,16 @@ const capture = (pane: string) => tmux('capture-pane', '-t', pane, '-p')
 /** A job stopped because the session started working: nothing was run. */
 class Aborted extends Error {}
 
+/** A job stopped because the input line held other text it could not clear: nothing was run. */
+class InputNotClear extends Aborted {
+  constructor(
+    message: string,
+    readonly input: string,
+  ) {
+    super(message)
+  }
+}
+
 /**
  * The text in Claude Code's input line: the ❯ line between two rules
  * (menus under the box may mark their own lines with ❯), else the last ❯ line.
@@ -121,6 +131,25 @@ export function inputLine(screen: string): string | undefined {
   const line = boxed.at(-1) ?? lines.filter(l => l.includes('❯')).at(-1)
   if (line === undefined) return undefined
   return line.slice(line.indexOf('❯') + 1).replace(/│\s*$/, '').trim()
+}
+
+const isRule = (l: string | undefined) => (l ?? '').trimStart().startsWith('─')
+
+/**
+ * The lines of Claude Code's input box: the ❯ line right below a rule, and
+ * the lines under it up to the next rule (a multi-line input). Undefined when
+ * no such box shows, as while a dialog or panel replaces it. When the box is
+ * empty its one line holds a placeholder such as `Try "edit <filepath> to…"`.
+ */
+export function inputBox(screen: string): string[] | undefined {
+  const lines = screen.split('\n')
+  for (let i = lines.length - 1; i > 0; i--) {
+    if (!lines[i]!.trimStart().startsWith('❯') || !isRule(lines[i - 1])) continue
+    const end = lines.findIndex((l, j) => j > i && isRule(l))
+    if (end < 0) continue // a menu line under the box, or a box cut off
+    return lines.slice(i, end).map((l, j) => (j === 0 ? l.slice(l.indexOf('❯') + 1) : l).replace(/│\s*$/, '').trim())
+  }
+  return undefined
 }
 
 /** Lines printed after the last echo of `cmd` (`❯ cmd`): what that command opened. */
@@ -148,16 +177,69 @@ function pressWhileIdle(pane: string, key: string, why: string): boolean {
   return true
 }
 
-/** Type a command and run it, only if the session is still idle and the input line holds exactly it. */
+/**
+ * Keys that empty the input line the cursor is on and join it to the line
+ * above: end of line, delete to the end (pulls up the next line), delete to
+ * the start, Backspace. Claude Code keeps the last deletion for ctrl+y.
+ */
+const CLEAR_KEYS = ['C-e', 'C-k', 'C-u', 'BSpace']
+const CLEAR_ROUNDS = 60
+
+/**
+ * Empty Claude Code's input box, pressing keys only while the session is
+ * idle. Text left there would be run together with the command: a prompt
+ * the API refused, for one, is put back into the box. Returns the text it
+ * removed, '' when the box was empty.
+ */
+async function clearInput(pane: string): Promise<string> {
+  const first = inputBox(capture(pane))
+  if (!first) return ''
+  let box = first
+  for (let round = 0; round < CLEAR_ROUNDS; round++) {
+    if (session()?.status !== 'idle') throw new Aborted('the session got busy while the input line was cleared')
+    tmux('send-keys', '-t', pane, ...CLEAR_KEYS)
+    await sleep(300)
+    const next = inputBox(capture(pane))
+    if (!next) break
+    // One line that the keys no longer change: the placeholder of an empty box.
+    if (next.length === 1 && box.length === 1 && next[0] === box[0]) {
+      return round === 0 ? '' : first.join('\n')
+    }
+    box = next
+  }
+  return first.join('\n')
+}
+
+const snippet = (text: string, max = 100) => {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat
+}
+
+/**
+ * Type a command and run it, only if the session is still idle and the
+ * input line holds exactly it. Text left in the input box is cleared first;
+ * the chat is told what was removed.
+ */
 async function typeCommand(pane: string, text: string): Promise<void> {
+  if (session()?.status !== 'idle') throw new Aborted(`the session got busy before ${text}`)
+  const removed = await clearInput(pane)
+  if (removed) {
+    log(`cleared ${removed.length} characters left in the input line before ${text}`)
+    await send(t('helperInputCleared', { cmd: text, text: snippet(removed) }))
+  }
   if (session()?.status !== 'idle') throw new Aborted(`the session got busy before ${text}`)
   tmux('send-keys', '-t', pane, '-l', text)
   await sleep(1000)
-  const typed = inputLine(capture(pane))
+  const box = inputBox(capture(pane))
+  const typed = box ? box.join('\n') : inputLine(capture(pane))
   if (typed !== text || !pressWhileIdle(pane, 'Enter', `run ${text}`)) {
     // Take back what was typed, so nobody's later Enter runs it.
     if (typed?.endsWith(text)) tmux('send-keys', '-t', pane, 'C-u')
-    throw new Aborted(`${text} not run: input line ${JSON.stringify(typed ?? '')}, session ${session()?.status ?? 'unknown'}`)
+    const why = `${text} not run: input line ${JSON.stringify(typed ?? '')}, session ${session()?.status ?? 'unknown'}`
+    if (session()?.status === 'idle' && typed !== text) {
+      throw new InputNotClear(why, typed?.endsWith(text) ? typed.slice(0, -text.length) : (typed ?? ''))
+    }
+    throw new Aborted(why)
   }
 }
 
@@ -366,6 +448,10 @@ async function runJob(command: string, arg: string): Promise<void> {
     else await jobSlash(pane, `/${command} ${arg}`)
   } catch (err) {
     log(`job ${command} failed: ${err}`)
+    if (err instanceof InputNotClear) {
+      await send(t('helperInputNotClear', { command, text: snippet(err.input) || '?' }))
+      return
+    }
     if (err instanceof Aborted) {
       await send(t('helperBusy', { command }))
       return

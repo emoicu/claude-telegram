@@ -2,6 +2,14 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.15.5] - 2026-12-04
+
+### Fixed
+
+- **Text cleared from the input line is no longer quoted in a group.** Before running `/new`, `/usage`, `/model` or `/effort`, the helper clears text left in the session's input line and reports it. A topic session reports into its group topic, which every member of the group reads, and that text may be a draft typed in the terminal. In a group chat the helper now gives only the number of characters it cleared (or could not clear); a private chat still shows the text.
+- **`/usage` says at once when its panel stays open.** The helper recognises the panel by Claude Code's wording; if that wording changes, the panel stays open and every later command waited ten minutes for an idle session before reporting it as busy. After pressing Escape the helper now checks that the session leaves the "waiting" state, and if it does not, tells the chat to press Esc in the terminal.
+- **The service no longer refuses to start beside a router on its way out.** A router whose main thread has exited no longer shows as `router.ts`, so the supervisor did not wait for it, found its socket still answering, and exited with 75, which the service does not restart. The supervisor now gives the socket up to five seconds to go quiet before it decides another router is running (supervisor version 4).
+
 ## [1.15.4] - 2026-12-04
 
 ### Fixed

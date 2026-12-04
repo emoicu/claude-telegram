@@ -32,6 +32,7 @@ function env(extra: Record<string, string> = {}): Record<string, string> {
     TELEGRAM_SUPERVISOR_QUICK_SECS: '1',
     TELEGRAM_SUPERVISOR_POLL_MS: '100',
     TELEGRAM_SUPERVISOR_PAUSE_MS: '100',
+    TELEGRAM_SUPERVISOR_SOCKET_WAIT_MS: '1000',
     TELEGRAM_LAUNCHER_PAUSE_SECS: '0',
     ...extra,
   }
@@ -155,6 +156,16 @@ describe.skipIf(!HAS_TMUX)('supervisor', () => {
       sock.stop(true)
     }
   })
+
+  test('starts once a socket that answers only a moment longer goes quiet (a router on its way out)', async () => {
+    install(version('v1'))
+    const sock = Bun.listen({ unix: join(dir, 'state', 'router.sock'), socket: { data() {} } })
+    setTimeout(() => sock.stop(true), 500)
+    const sup = supervisor({ TELEGRAM_SUPERVISOR_SOCKET_WAIT_MS: '4000' })
+    await until('v1 to run', () => runs().length === 1)
+    expect(sup.exitCode).toBeNull()
+    expect(read(join(svc, 'supervisor.log'))).not.toContain('not starting')
+  }, 20_000)
 
   test('takes over from a killed supervisor whose router is still running', async () => {
     install(version('v1', { listen: true }))

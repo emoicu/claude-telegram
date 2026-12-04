@@ -29,7 +29,8 @@
  *                                   when the session is missing (set by the service)
  *   TELEGRAM_ROUTER_TMUX            tmux session (default claude)
  *   TELEGRAM_ROUTER_MAIN_CWD        the router's working directory (default: home)
- *   TELEGRAM_SUPERVISOR_QUICK_SECS, _STABLE_SECS, _POLL_MS, _PAUSE_MS, _DIR   for tests
+ *   TELEGRAM_SUPERVISOR_QUICK_SECS, _STABLE_SECS, _POLL_MS, _PAUSE_MS, _SOCKET_WAIT_MS, _DIR
+ *                                   for tests
  */
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -37,7 +38,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 /** Bump when this file changes; installed copies update to a higher one. */
-export const SUPERVISOR_VERSION = 3
+export const SUPERVISOR_VERSION = 4
 
 /** Exit code for "another supervisor or router is running": not restarted. */
 export const CONFLICT = 75
@@ -284,7 +285,14 @@ async function stopOrphanRouter(): Promise<void> {
 async function conflict(): Promise<string | undefined> {
   const other = await conflictingSupervisor()
   if (other) return `another supervisor is running (pid ${other})`
-  if (await routerListening()) return `a Telegram router is already running (${SOCKET} answers)`
+  // A router on its way out still answers for a moment, and its pid may no
+  // longer show as router.ts once its main thread has exited, so
+  // stopOrphanRouter did not wait for it. Another router keeps answering.
+  const end = Date.now() + num('TELEGRAM_SUPERVISOR_SOCKET_WAIT_MS', 5000)
+  while (await routerListening()) {
+    if (Date.now() >= end) return `a Telegram router is already running (${SOCKET} answers)`
+    await Bun.sleep(250)
+  }
   return undefined
 }
 

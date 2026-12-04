@@ -37,6 +37,12 @@ const PID = process.env.TELEGRAM_HELPER_CLAUDE_PID ?? ''
 const CHAT = process.env.TELEGRAM_HELPER_CHAT_ID ?? ''
 const TOKEN = process.env.TELEGRAM_BOT_TOKEN ?? ''
 const THREAD = Number(process.env.TELEGRAM_TOPIC_THREAD) || undefined
+/**
+ * A group chat (negative id), such as the one a topic session reports to:
+ * everyone in it reads the helper's messages, not only the user who sent the
+ * command, so text from the terminal is not quoted there.
+ */
+const GROUP_CHAT = CHAT.startsWith('-')
 
 const MODELS = ['default', 'fable', 'opus', 'sonnet', 'haiku']
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'auto']
@@ -225,7 +231,11 @@ async function typeCommand(pane: string, text: string): Promise<void> {
   const removed = await clearInput(pane)
   if (removed) {
     log(`cleared ${removed.length} characters left in the input line before ${text}`)
-    await send(t('helperInputCleared', { cmd: text, text: snippet(removed) }))
+    await send(
+      GROUP_CHAT
+        ? t('helperInputClearedCount', { cmd: text, count: String([...removed].length) })
+        : t('helperInputCleared', { cmd: text, text: snippet(removed) }),
+    )
   }
   if (session()?.status !== 'idle') throw new Aborted(`the session got busy before ${text}`)
   tmux('send-keys', '-t', pane, '-l', text)
@@ -292,9 +302,24 @@ function closeUsagePanel(pane: string): void {
   pressWhileIdle(pane, 'Escape', 'close /usage')
 }
 
+/**
+ * Whether the session leaves the "waiting" state the /usage panel holds it
+ * in within a few seconds. It reads the session status, not the screen, so
+ * it still holds when Claude Code changes the panel's wording and
+ * usagePanelOpen() no longer recognises it.
+ */
+async function leftWaiting(): Promise<boolean> {
+  for (let i = 0; i < 10; i++) {
+    if (session()?.status !== 'waiting') return true
+    await sleep(500)
+  }
+  return false
+}
+
 async function jobUsage(pane: string): Promise<void> {
   let text: string | undefined
-  for (let attempt = 0; attempt < 2 && !text; attempt++) {
+  let stuck = false
+  for (let attempt = 0; attempt < 2 && !text && !stuck; attempt++) {
     if (attempt > 0 && !(await waitIdle())) break
     // The panel is tall; a small window cuts it off. Enlarge, read, restore.
     let resized = false
@@ -311,6 +336,7 @@ async function jobUsage(pane: string): Promise<void> {
     const screen = capture(pane)
     closeUsagePanel(pane)
     await sleep(1000)
+    stuck = !(await leftWaiting())
     if (resized) {
       try {
         tmux('set-option', '-w', '-u', '-t', pane, 'window-size')
@@ -319,9 +345,11 @@ async function jobUsage(pane: string): Promise<void> {
     const panel = parseUsagePanel(screen)
     text = panel && formatUsage(panel, Date.now(), t)
   }
-  log(`usage: ${text ? 'read panel' : 'panel not found'}`)
+  log(`usage: ${text ? 'read panel' : 'panel not found'}${stuck ? ', panel left open' : ''}`)
   if (text) await sendRich(text)
-  else await send(t('helperUsageFailed'))
+  // Say so now: every later command would wait ten minutes for an idle session.
+  if (stuck) await send(t('helperUsagePanelOpen'))
+  else if (!text) await send(t('helperUsageFailed'))
 }
 
 /** Text Claude Code printed below the last `❯ <cmd>` echo, if it is new. */
@@ -475,7 +503,11 @@ async function runJob(command: string, arg: string): Promise<void> {
   } catch (err) {
     log(`job ${command} failed: ${err}`)
     if (err instanceof InputNotClear) {
-      await send(t('helperInputNotClear', { command, text: snippet(err.input) || '?' }))
+      await send(
+        GROUP_CHAT
+          ? t('helperInputNotClearCount', { command, count: String([...err.input].length) })
+          : t('helperInputNotClear', { command, text: snippet(err.input) || '?' }),
+      )
       return
     }
     if (err instanceof Aborted) {

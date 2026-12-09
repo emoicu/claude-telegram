@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { cleanLine, hasInputBox, html, keysFor, label, menuKey, readScreen } from './menu'
+import { cleanLine, dialogKind, hasInputBox, html, keysFor, menuKey, readScreen, resetOf, rowsOf } from './menu'
 
 const RULE = '─'.repeat(60)
 
@@ -98,9 +98,24 @@ test('menuKey ignores where the cursor is', () => {
   expect(menuKey(readScreen(PERMISSION))).not.toBe(menuKey(readScreen(LIMIT)))
 })
 
+describe('dialogKind and resetOf', () => {
+  test('tells the usage-limit menu, a permission prompt and other screens apart', () => {
+    expect(dialogKind(readScreen(LIMIT))).toBe('limit')
+    expect(dialogKind(readScreen(PERMISSION))).toBe('permission')
+    expect(dialogKind(readScreen(['Pick one', '❯ 1. a', '  2. b'].join('\n')))).toBe('menu')
+    expect(dialogKind(readScreen(IDLE))).toBe('screen')
+  })
+  test('reads a UTC reset time and how long until then', () => {
+    const at = Date.UTC(2026, 11, 9, 19, 0)
+    expect(resetOf(readScreen(LIMIT), at)).toEqual({ at: '5am (UTC)', inMs: 10 * 3600_000 })
+    expect(resetOf(readScreen(LIMIT.replace('5am', '7:30pm')), at)).toEqual({ at: '7:30pm (UTC)', inMs: 30 * 60_000 })
+    expect(resetOf(readScreen(LIMIT.replace('5am (UTC)', 'Dec 12, 5am (Asia/Shanghai)')), at)).toEqual({ at: 'Dec 12, 5am (Asia/Shanghai)' })
+    expect(resetOf(readScreen(PERMISSION), at)).toBeUndefined()
+  })
+})
+
 test('helpers', () => {
+  expect(rowsOf([1, 2, 3, 4, 5, 6, 7], 5)).toEqual([[1, 2, 3, 4, 5], [6, 7]])
   expect(cleanLine('│ a │')).toBe('a')
   expect(html('<b>&')).toBe('&lt;b&gt;&amp;')
-  expect(label('x'.repeat(60))).toHaveLength(48)
-  expect(label('short  text')).toBe('short text')
 })

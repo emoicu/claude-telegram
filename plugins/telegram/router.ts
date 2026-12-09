@@ -56,7 +56,7 @@ import { descendsFrom, isAlive, memInfoMB, parentsFromPs } from './lib/proc.ts'
 import { isNewer } from './lib/version.ts'
 import { groupSenderAllowed } from './lib/access.ts'
 import { changelogMessage, releasesBetween } from './lib/changelog.ts'
-import { hasInputBox, html, keysFor, label, menuKey, readScreen, type Screen } from './lib/menu.ts'
+import { type DialogKind, dialogKind, hasInputBox, html, keysFor, menuKey, readScreen, resetOf, rowsOf, type Screen } from './lib/menu.ts'
 
 // ---- config ---------------------------------------------------------------
 
@@ -288,12 +288,13 @@ type Runtime = {
   retryStartAt?: number // after such a failure, do not try again before this
   waitingSince?: number // when Claude Code last went "waiting" (a dialog, a prompt)
   unanswered?: number // when a message reached it that Claude has not started working on
+  unansweredCount?: number // messages that reached it since then
   screenRead?: boolean // its screen was read during this wait
   menu?: Menu // a dialog shown in the chat, its buttons live
 }
 
 /** A terminal dialog shown in the chat: what it was, and the messages with its buttons. */
-type Menu = { key: string; screen: Screen; text: string; messages: { chat: string; id: number }[] }
+type Menu = { key: string; screen: Screen; text: string; since: number; messages: { chat: string; id: number }[] }
 
 /** A /restart: where to report, and how far it got. */
 type Restart = {
@@ -722,7 +723,10 @@ function deliver(slot: Slot, update: unknown): void {
   if (r.sock && !r.stopping) {
     send(r.sock, { update })
     const m = (update as { message?: Record<string, unknown> }).message
-    if (m && ACTIONABLE.some(k => k in m)) r.unanswered ??= Date.now()
+    if (m && ACTIONABLE.some(k => k in m)) {
+      r.unanswered ??= Date.now()
+      r.unansweredCount = (r.unansweredCount ?? 0) + 1
+    }
   } else {
     // Queue only what the session would act on, and only so much of it.
     const kind = queueKind(update, loadAccess(), r)
@@ -1369,7 +1373,10 @@ function relayedPermission(slot: Slot, since: number): boolean {
  * once that lasted STUCK_MS.
  */
 async function watchDialog(slot: Slot, r: Runtime): Promise<void> {
-  if (r.status === 'busy') r.unanswered = undefined
+  if (r.status === 'busy') {
+    r.unanswered = undefined
+    r.unansweredCount = undefined
+  }
   if (r.status === 'waiting') r.waitingSince ??= Date.now()
   else r.waitingSince = undefined
   const since = r.waitingSince ?? r.unanswered
@@ -1384,6 +1391,60 @@ async function watchDialog(slot: Slot, r: Runtime): Promise<void> {
 }
 
 const MAX_SCREEN_CHARS = 2500
+type Button = { text: string; callback_data: string }
+
+const KIND_LABEL = {
+  limit: 'routerMenuKindLimit',
+  permission: 'routerMenuKindPermission',
+  menu: 'routerMenuKindMenu',
+  screen: 'routerMenuKindScreen',
+} as const satisfies Record<DialogKind, Key>
+
+/**
+ * The chat's card for a dialog: a monospaced block (session, what it is
+ * stuck on, for how long, messages waiting, when a usage limit resets),
+ * the question, the options with the cursor marked, and in a direct
+ * message the screen folded underneath. Buttons: one per option number,
+ * Esc, and Refresh. A permission prompt gets no option buttons.
+ */
+function renderDialog(slot: Slot, r: Runtime, s: Screen, since: number): { text: string; rows: Button[][] } {
+  // A group topic is read by every member: the terminal's own text (a
+  // command, a path) stays out of it, only the dialog's choices go there.
+  const group = !!slot.chat
+  const kind = dialogKind(s)
+  const min = Math.max(1, Math.round((Date.now() - since) / 60_000))
+  const fields: [Key, string][] = [
+    ['routerMenuFieldSession', displayName(slot)],
+    ['routerMenuFieldOn', t(KIND_LABEL[kind])],
+    ['routerMenuFieldWaited', t('routerMenuMinutes', { min })],
+    ['routerMenuFieldQueued', t('routerMenuQueued', { n: r.unansweredCount ?? 0 })],
+  ]
+  const reset = kind === 'limit' ? resetOf(s, Date.now()) : undefined
+  if (reset) {
+    const h = reset.inMs === undefined ? undefined : reset.inMs / 3600_000
+    const left = h === undefined ? '' : h >= 1 ? t('routerMenuInHours', { n: Math.round(h) }) : t('routerMenuInMinutes', { n: Math.max(1, Math.round(h * 60)) })
+    fields.push(['routerMenuFieldResets', left ? `${reset.at} · ${left}` : reset.at])
+  }
+  const labels = fields.map(([k]) => t(k))
+  const width = Math.max(...labels.map(l => l.length))
+  const info = fields.map(([, v], i) => `${labels[i]!.padEnd(width)}   ${v}`).join('\n')
+  const lines = [`<b>${html(t('routerMenuTitle'))}</b>`, `<pre>${html(info)}</pre>`]
+  // The usage-limit card shows the reset time above: keep only the question itself.
+  const question = kind === 'limit' ? s.question.slice(-1) : s.question
+  if (question.length && !(group && s.permission)) lines.push(`<b>${html(question.join('\n'))}</b>`)
+  for (const o of s.options) lines.push(`${html(`${o.selected ? '▶' : '　'} ${o.n}. ${o.text}`)}${o.selected ? `　<i>${html(t('routerMenuCursor'))}</i>` : ''}`)
+  const note = s.permission ? 'routerMenuPermission' : s.options.length ? undefined : 'routerMenuNoOptions'
+  if (note) lines.push(`<i>${html(t(note))}</i>`)
+  if (!group) {
+    const tail = s.tail.map(l => (l.length > 200 ? `${l.slice(0, 199)}…` : l)).join('\n')
+    lines.push(`<blockquote expandable>${html(tail.slice(-MAX_SCREEN_CHARS))}</blockquote>`)
+  }
+  const buttons: Button[] = s.permission ? [] : s.options.map(o => ({ text: String(o.n), callback_data: `menu:${o.n}:${slot.name}` }))
+  buttons.push({ text: t('routerMenuEsc'), callback_data: `menu:esc:${slot.name}` })
+  const rows = rowsOf(buttons, 5)
+  rows.push([{ text: t('routerMenuRefresh'), callback_data: `menu:r:${slot.name}` }])
+  return { text: lines.join('\n'), rows }
+}
 
 /** Send the dialog on a waiting session's screen to its chat, with buttons. */
 async function reportDialog(slot: Slot, r: Runtime, since: number): Promise<void> {
@@ -1396,35 +1457,40 @@ async function reportDialog(slot: Slot, r: Runtime, since: number): Promise<void
     // look again at the next unanswered message, not only after a busy turn.
     if (!r.waitingSince) {
       r.unanswered = undefined
+      r.unansweredCount = undefined
       r.screenRead = false
     }
     return
   }
   const s = readScreen(screen)
   if (!s.tail.length) return
-  // A group topic is read by every member: the terminal's own text (a
-  // command, a path) stays out of it, only the dialog's choices go there.
-  const group = !!slot.chat
-  const min = Math.max(1, Math.round((Date.now() - since) / 60_000))
-  const lines = [`<b>${html(t('routerMenuStuck', { name: displayName(slot), min }))}</b>`, html(t('routerMenuHint'))]
-  if (s.question.length && !(group && s.permission)) lines.push('', html(s.question.join('\n')))
-  if (s.options.length) lines.push('', ...s.options.map(o => html(`${o.n}. ${o.text}`)))
-  const note = s.permission ? 'routerMenuPermission' : s.options.length ? undefined : 'routerMenuNoOptions'
-  if (note) lines.push('', `<i>${html(t(note))}</i>`)
-  if (!group) {
-    const tail = s.tail.map(l => (l.length > 200 ? `${l.slice(0, 199)}…` : l)).join('\n')
-    lines.push('', html(t('routerMenuScreen')), `<blockquote expandable>${html(tail.slice(-MAX_SCREEN_CHARS))}</blockquote>`)
-  }
-  const text = lines.join('\n')
-  const rows = s.permission ? [] : s.options.map(o => [{ text: label(`${o.n}. ${o.text}`), callback_data: `menu:${o.n}:${slot.name}` }])
-  rows.push([{ text: t('routerMenuEsc'), callback_data: `menu:esc:${slot.name}` }])
+  const { text, rows } = renderDialog(slot, r, s, since)
   const messages: Menu['messages'] = []
   for (const chat of slot.chat ? [slot.chat] : loadAccess().allowFrom) {
     const id = await post(chat, slot.thread, text, { parse_mode: 'HTML', reply_markup: { inline_keyboard: rows } })
     if (id) messages.push({ chat, id })
   }
-  if (messages.length) r.menu = { key: menuKey(s), screen: s, text, messages }
-  log(`${slot.name}: waiting ${min} min on a terminal dialog (${s.options.length} options${s.permission ? ', permission prompt' : ''}), told the chat`)
+  if (messages.length) r.menu = { key: menuKey(s), screen: s, text, since, messages }
+  log(`${slot.name}: waiting on a terminal dialog (${dialogKind(s)}, ${s.options.length} options), told the chat`)
+}
+
+/** Refresh: read the screen again and redraw the card, or close it when the dialog is gone. */
+async function refreshMenu(slot: Slot, r: Runtime, menu: Menu): Promise<string | undefined> {
+  const screen = alive(r.pid) && r.status !== 'busy' ? capturePane(slot) : undefined
+  if (screen === undefined || hasInputBox(screen)) {
+    r.menu = undefined
+    await closeMenu(menu, t('routerMenuGone'))
+    return t('routerMenuGone')
+  }
+  const s = readScreen(screen)
+  const { text, rows } = renderDialog(slot, r, s, menu.since)
+  Object.assign(menu, { key: menuKey(s), screen: s, text })
+  for (const m of menu.messages) {
+    await api('editMessageText', { chat_id: m.chat, message_id: m.id, text, parse_mode: 'HTML', reply_markup: { inline_keyboard: rows } }).catch(err =>
+      ignored('refresh a dialog message', err),
+    )
+  }
+  return t('routerMenuRefreshed')
 }
 
 /** Take the buttons off a dialog's messages and say how it ended. */
@@ -1451,6 +1517,10 @@ async function onMenuButton(cq: TgCallback, from: string): Promise<void> {
   const menu = r.menu
   if (!menu?.messages.some(m => m.chat === String(chat.id) && m.id === cq.message?.message_id)) {
     await answer(t('routerRestartStale'))
+    return
+  }
+  if (choice === 'r') {
+    await answer(await refreshMenu(slot, r, menu))
     return
   }
   // Keys go only to the dialog the chat was shown, never to whatever replaced it.
@@ -1541,6 +1611,7 @@ async function tick(): Promise<void> {
       r.makingRoom = undefined
       r.waitingSince = undefined
       r.unanswered = undefined
+      r.unansweredCount = undefined
       r.screenRead = false
       if (r.menu) await closeMenu(r.menu, t('routerMenuExited'))
       r.menu = undefined

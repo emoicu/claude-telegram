@@ -112,11 +112,39 @@ export function keysFor(s: Screen, n: number): string[] | undefined {
   return [...Array<string>(Math.abs(to - from)).fill(step), 'Enter']
 }
 
+/** What a dialog is, for the chat: the usage-limit menu, a permission prompt, another menu, or no options read. */
+export type DialogKind = 'limit' | 'permission' | 'menu' | 'screen'
+
+export function dialogKind(s: Screen): DialogKind {
+  if (s.permission) return 'permission'
+  if (!s.options.length) return 'screen'
+  return /hit your (usage )?limit|usage limit|limit resets|resets? .*\d(am|pm|:)/i.test(s.question.join('\n')) ? 'limit' : 'menu'
+}
+
+/**
+ * When a usage limit resets, from the question ("resets 5am (UTC)"): the
+ * text as shown, and how long until then when the time is given in UTC
+ * (the zone of the server, not of whoever reads the chat).
+ */
+export function resetOf(s: Screen, now: number): { at: string; inMs?: number } | undefined {
+  const m = /resets\s+([^·\n]+?)\s*(?:·|$)/im.exec(s.question.join('\n'))
+  if (!m) return undefined
+  const at = m[1]!.trim()
+  const hm = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(UTC\)$/i.exec(at)
+  if (!hm) return { at }
+  const hour = (Number(hm[1]) % 12) + (hm[3]!.toLowerCase() === 'pm' ? 12 : 0)
+  const d = new Date(now)
+  let when = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), hour, Number(hm[2] ?? 0))
+  if (when <= now) when += 24 * 3600_000
+  return { at, inMs: when - now }
+}
+
+/** Number buttons in rows of at most `per`. */
+export function rowsOf<T>(items: T[], per = 5): T[][] {
+  const rows: T[][] = []
+  for (let i = 0; i < items.length; i += per) rows.push(items.slice(i, i + per))
+  return rows
+}
+
 /** Escape &, < and > for a Telegram HTML message. */
 export const html = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-
-/** A button label: at most `max` characters. */
-export function label(text: string, max = 48): string {
-  const chars = [...text.replace(/\s+/g, ' ').trim()]
-  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('')
-}

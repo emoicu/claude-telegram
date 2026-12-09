@@ -2,6 +2,16 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.17.0] - 2026-12-09
+
+### Changed
+
+- **The terminal-dialog notice is a status card.** A monospaced block gives the session, what it is stuck on (usage-limit menu, permission prompt, another menu), for how long, how many messages wait behind it, and for the usage-limit menu when it resets and how long that is from now. Below it come the question and the options with the cursor marked, and in a direct message the screen folded underneath. The buttons are the option numbers and Esc in one row.
+
+### Added
+
+- **🔄 Refresh screen** on that card reads the screen again and redraws the card in place, or closes it when the dialog has gone.
+
 ## [1.16.0] - 2026-12-09
 
 ### Added

@@ -632,7 +632,7 @@ describe.skipIf(!HAS_TMUX)('terminal dialogs', () => {
   const LIMIT = [
     '⏺ Working…',
     RULE,
-    " You've hit your limit · resets 5am",
+    " You've hit your limit · resets 5am (UTC)",
     '',
     ' What do you want to do?',
     '',
@@ -650,16 +650,24 @@ describe.skipIf(!HAS_TMUX)('terminal dialogs', () => {
     await restartRouter({ TELEGRAM_ROUTER_STUCK_SEC: '2' })
     writeFileSync(join(claudeDir, 'fake-screen'), LIMIT)
     setStatus('waiting')
-    const notice = await tg.waitFor(said(/waiting on a choice in the terminal/), 'dialog notice', 15_000)
+    const notice = await tg.waitFor(said(/Session stuck/), 'dialog notice', 15_000)
     expect(notice.body.parse_mode).toBe('HTML')
     expect(String(notice.body.chat_id)).toBe(String(OWNER))
-    expect(buttonsOf(notice)).toEqual(['menu:1:main', 'menu:2:main', 'menu:3:main', 'menu:esc:main'])
-    expect(textOf(notice)).toContain('What do you want to do?')
+    expect(buttonsOf(notice)).toEqual(['menu:1:main', 'menu:2:main', 'menu:3:main', 'menu:esc:main', 'menu:r:main'])
+    expect(textOf(notice)).toMatch(/Stuck on +usage-limit menu/)
+    expect(textOf(notice)).toMatch(/Resets +5am \(UTC\) · in about/)
+    expect(textOf(notice)).toContain('<b>What do you want to do?</b>')
+    expect(textOf(notice)).toContain('▶ 1. Stop and wait for limit to reset')
     expect(textOf(notice)).toContain('3. Switch to Sonnet')
     expect(textOf(notice)).toContain('<blockquote expandable>')
+    // Refresh redraws the card in place, buttons kept.
+    tg.press(OWNER, 'menu:r:main', notice.result.message_id)
+    const redrawn = await tg.waitFor(c => c.method === 'editMessageText' && /Session stuck/.test(textOf(c)), 'refreshed card')
+    expect(buttonsOf(redrawn)).toEqual(buttonsOf(notice))
+    expect(keys()).toBe('')
     // Told once per wait, not on every tick.
     await Bun.sleep(4000)
-    expect(tg.calls.filter(said(/waiting on a choice in the terminal/))).toHaveLength(1)
+    expect(tg.calls.filter(c => c.method === 'sendMessage' && /Session stuck/.test(textOf(c)))).toHaveLength(1)
     // Someone not on the allowlist presses nothing.
     tg.press(STRANGER, 'menu:3:main', notice.result.message_id)
     await Bun.sleep(1500)
@@ -678,8 +686,8 @@ describe.skipIf(!HAS_TMUX)('terminal dialogs', () => {
     await restartRouter({ TELEGRAM_ROUTER_STUCK_SEC: '2' })
     writeFileSync(join(claudeDir, 'fake-screen'), PERMISSION)
     setStatus('waiting')
-    const notice = await tg.waitFor(said(/waiting on a choice in the terminal/), 'dialog notice', 15_000)
-    expect(buttonsOf(notice)).toEqual(['menu:esc:main'])
+    const notice = await tg.waitFor(said(/Session stuck/), 'dialog notice', 15_000)
+    expect(buttonsOf(notice)).toEqual(['menu:esc:main', 'menu:r:main'])
     expect(textOf(notice)).toMatch(/permission prompt/)
     // A forged press on an option types nothing.
     tg.press(OWNER, 'menu:1:main', notice.result.message_id)
@@ -696,9 +704,10 @@ describe.skipIf(!HAS_TMUX)('terminal dialogs', () => {
     await until('main to start again', () => starts()[1], 15_000)
     writeFileSync(join(claudeDir, 'fake-screen'), LIMIT)
     await Bun.sleep(4000)
-    expect(tg.calls.filter(said(/waiting on a choice in the terminal/))).toHaveLength(0) // idle, nothing sent: no reason to look
+    expect(tg.calls.filter(said(/Session stuck/))).toHaveLength(0) // idle, nothing sent: no reason to look
     tg.dm(OWNER, 'are you there?')
-    const notice = await tg.waitFor(said(/waiting on a choice in the terminal/), 'dialog notice', 15_000)
+    const notice = await tg.waitFor(said(/Session stuck/), 'dialog notice', 15_000)
+    expect(textOf(notice)).toMatch(/Queued +1 message\n/)
     tg.press(OWNER, 'menu:esc:main', notice.result.message_id)
     await tg.waitFor(c => c.method === 'editMessageText' && /Pressed Esc/.test(textOf(c)), 'esc notice', 15_000)
     expect(keys()).toBe('\x1b')
@@ -709,6 +718,6 @@ describe.skipIf(!HAS_TMUX)('terminal dialogs', () => {
     writeFileSync(join(claudeDir, 'fake-screen'), `⏺ Hi\n${RULE}\n❯ \n${RULE}\n`)
     setStatus('waiting')
     await Bun.sleep(7000)
-    expect(tg.calls.filter(said(/waiting on a choice in the terminal/))).toHaveLength(0)
+    expect(tg.calls.filter(said(/Session stuck/))).toHaveLength(0)
   }, 30_000)
 })

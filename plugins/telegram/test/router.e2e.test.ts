@@ -626,3 +626,89 @@ describe.skipIf(!HAS_TMUX)('delivery', () => {
     await until('a start after the owner wrote', () => starts().length > n)
   }, 50_000)
 })
+
+describe.skipIf(!HAS_TMUX)('terminal dialogs', () => {
+  const RULE = '─'.repeat(40)
+  const LIMIT = [
+    '⏺ Working…',
+    RULE,
+    " You've hit your limit · resets 5am",
+    '',
+    ' What do you want to do?',
+    '',
+    ' ❯ 1. Stop and wait for limit to reset',
+    '   2. Add funds to continue with extra usage',
+    '   3. Switch to Sonnet',
+    '',
+    ' Enter to confirm · Esc to cancel',
+  ].join('\n')
+  const PERMISSION = [' Bash command', '   rm -rf build', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No'].join('\n')
+  const keys = () => (existsSync(join(claudeDir, 'keys.log')) ? readFileSync(join(claudeDir, 'keys.log'), 'latin1') : '')
+  const buttonsOf = (c: Call) => c.body.reply_markup.inline_keyboard.flat().map((b: { callback_data: string }) => b.callback_data)
+
+  test('a menu only the terminal shows reaches the chat, and a button chooses there', async () => {
+    await restartRouter({ TELEGRAM_ROUTER_STUCK_SEC: '2' })
+    writeFileSync(join(claudeDir, 'fake-screen'), LIMIT)
+    setStatus('waiting')
+    const notice = await tg.waitFor(said(/waiting on a choice in the terminal/), 'dialog notice', 15_000)
+    expect(notice.body.parse_mode).toBe('HTML')
+    expect(String(notice.body.chat_id)).toBe(String(OWNER))
+    expect(buttonsOf(notice)).toEqual(['menu:1:main', 'menu:2:main', 'menu:3:main', 'menu:esc:main'])
+    expect(textOf(notice)).toContain('What do you want to do?')
+    expect(textOf(notice)).toContain('3. Switch to Sonnet')
+    expect(textOf(notice)).toContain('<blockquote expandable>')
+    // Told once per wait, not on every tick.
+    await Bun.sleep(4000)
+    expect(tg.calls.filter(said(/waiting on a choice in the terminal/))).toHaveLength(1)
+    // Someone not on the allowlist presses nothing.
+    tg.press(STRANGER, 'menu:3:main', notice.result.message_id)
+    await Bun.sleep(1500)
+    expect(keys()).toBe('')
+    tg.press(OWNER, 'menu:3:main', notice.result.message_id)
+    await tg.waitFor(c => c.method === 'editMessageText' && /Chose “3\. Switch to Sonnet”/.test(textOf(c)), 'chosen notice', 15_000)
+    // Two arrows down from option 1, then Enter.
+    expect(keys()).toBe('\x1b[B\x1b[B\r')
+    // The old buttons are spent.
+    tg.press(OWNER, 'menu:1:main', notice.result.message_id)
+    await tg.waitFor(c => c.method === 'answerCallbackQuery' && /Already handled/.test(c.body.text ?? ''), 'stale answer')
+    expect(keys()).toBe('\x1b[B\x1b[B\r')
+  }, 60_000)
+
+  test('a permission prompt gets only Esc, and the notice closes when it is answered in the terminal', async () => {
+    await restartRouter({ TELEGRAM_ROUTER_STUCK_SEC: '2' })
+    writeFileSync(join(claudeDir, 'fake-screen'), PERMISSION)
+    setStatus('waiting')
+    const notice = await tg.waitFor(said(/waiting on a choice in the terminal/), 'dialog notice', 15_000)
+    expect(buttonsOf(notice)).toEqual(['menu:esc:main'])
+    expect(textOf(notice)).toMatch(/permission prompt/)
+    // A forged press on an option types nothing.
+    tg.press(OWNER, 'menu:1:main', notice.result.message_id)
+    await Bun.sleep(1500)
+    expect(keys()).toBe('')
+    setStatus('idle')
+    await tg.waitFor(c => c.method === 'editMessageText' && /No longer waiting/.test(textOf(c)), 'closed notice', 15_000)
+  }, 60_000)
+
+  test('a message left unanswered behind a dialog is reported even when the session is not "waiting"', async () => {
+    await restartRouter({ TELEGRAM_ROUTER_STUCK_SEC: '2' })
+    // The fake does not reconnect to a new router: start main again so messages reach it.
+    process.kill(starts()[0]!.pid)
+    await until('main to start again', () => starts()[1], 15_000)
+    writeFileSync(join(claudeDir, 'fake-screen'), LIMIT)
+    await Bun.sleep(4000)
+    expect(tg.calls.filter(said(/waiting on a choice in the terminal/))).toHaveLength(0) // idle, nothing sent: no reason to look
+    tg.dm(OWNER, 'are you there?')
+    const notice = await tg.waitFor(said(/waiting on a choice in the terminal/), 'dialog notice', 15_000)
+    tg.press(OWNER, 'menu:esc:main', notice.result.message_id)
+    await tg.waitFor(c => c.method === 'editMessageText' && /Pressed Esc/.test(textOf(c)), 'esc notice', 15_000)
+    expect(keys()).toBe('\x1b')
+  }, 60_000)
+
+  test('a session waiting with its input box on screen is not reported', async () => {
+    await restartRouter({ TELEGRAM_ROUTER_STUCK_SEC: '1' })
+    writeFileSync(join(claudeDir, 'fake-screen'), `⏺ Hi\n${RULE}\n❯ \n${RULE}\n`)
+    setStatus('waiting')
+    await Bun.sleep(7000)
+    expect(tg.calls.filter(said(/waiting on a choice in the terminal/))).toHaveLength(0)
+  }, 30_000)
+})

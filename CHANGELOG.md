@@ -2,6 +2,12 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.16.0] - 2026-12-09
+
+### Added
+
+- **Menus only the terminal shows reach the chat as buttons.** Claude Code's usage-limit menu fires no hook and is never relayed to a channel: the session sat there and every message from Telegram queued behind it, with nothing in the chat to say why. The router now reads the screen of a session that has been "waiting", or has left a message unanswered, for a minute (`TELEGRAM_ROUTER_STUCK_SEC`, default 60). When a dialog has replaced the input box, it posts the dialog's question and options to the session's chat with a button per option and an Esc button, and in a direct message the last lines of the screen folded underneath. A press is typed into the window as arrow keys and Enter, only while the screen still shows that dialog, and the message then says what was chosen; answered at the terminal instead, the message says so and loses its buttons. Permission prompts get only Esc; a group topic never gets the screen itself. See SECURITY.md, "Terminal dialogs".
+
 ## [1.15.5] - 2026-12-04
 
 ### Fixed

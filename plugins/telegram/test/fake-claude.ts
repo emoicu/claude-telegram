@@ -6,7 +6,10 @@
 // fake-crash file it exits right after starting. Lines from the router go to
 // received.log (all sessions) and received-<pid>.log, byte for byte; every
 // SIGTERM is logged to terms.log. With fake-split-hello the hello goes out in
-// two writes split inside a character.
+// two writes split inside a character. fake-screen, when present, is drawn
+// in the window (redrawn when it changes); keys typed into the window go to
+// keys.log, and Enter or Escape there ends the dialog: status idle and an
+// empty input box on screen.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -37,6 +40,32 @@ const status = () => {
 const write = () => writeFileSync(join(dir, 'sessions', `${process.pid}.json`), JSON.stringify({ sessionId, status: status(), version: installed }))
 write()
 setInterval(write, 200)
+
+// A dialog on screen, for the router's terminal-dialog relay.
+const IDLE_SCREEN = `⏺ Done.\n\n${'─'.repeat(40)}\n❯ \n${'─'.repeat(40)}\n`
+let drawn: string | undefined
+setInterval(() => {
+  let screen: string | undefined
+  try {
+    screen = readFileSync(join(dir, 'fake-screen'), 'utf8')
+  } catch {
+    return
+  }
+  if (screen === drawn) return
+  drawn = screen
+  process.stdout.write(`\x1b[2J\x1b[H${screen.replace(/\n/g, '\r\n')}`)
+}, 200)
+if (process.stdin.isTTY) {
+  process.stdin.setRawMode(true)
+  process.stdin.on('data', (chunk: Buffer) => {
+    appendFileSync(join(dir, 'keys.log'), chunk)
+    const s = chunk.toString('latin1')
+    if (s.includes('\r') || s === '\x1b') {
+      writeFileSync(join(dir, 'fake-status'), 'idle')
+      writeFileSync(join(dir, 'fake-screen'), IDLE_SCREEN)
+    }
+  })
+}
 
 await Bun.connect({
   unix: process.env.TELEGRAM_ROUTER_SOCKET!,

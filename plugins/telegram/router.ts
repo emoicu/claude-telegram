@@ -31,6 +31,9 @@
  *   TELEGRAM_ROUTER_SELF_UPDATE 1: exit once a newer version of this plugin is installed, for a
  *                               supervisor loop that restarts the router from the newest copy
  *                               (service/supervisor.ts)
+ *   TELEGRAM_ROUTER_STUCK_SEC   a session "waiting" this long has its screen read; a dialog only the terminal
+ *                               shows (the usage-limit menu, say) is sent to the chat with a button per option
+ *                               (default 60)
  *   TELEGRAM_ROUTER_CHANGELOG   where to read Claude Code's changelog, sent to the chat after main
  *                               restarts for a Claude Code update, translated by the session when
  *                               the bot's language is not English (default: the CHANGELOG.md of
@@ -53,6 +56,7 @@ import { descendsFrom, isAlive, memInfoMB, parentsFromPs } from './lib/proc.ts'
 import { isNewer } from './lib/version.ts'
 import { groupSenderAllowed } from './lib/access.ts'
 import { changelogMessage, releasesBetween } from './lib/changelog.ts'
+import { hasInputBox, html, keysFor, label, menuKey, readScreen, type Screen } from './lib/menu.ts'
 
 // ---- config ---------------------------------------------------------------
 
@@ -97,6 +101,7 @@ const QUICK_EXIT_MS = 60_000 // a session that dies sooner than this "crashed qu
 const MAX_QUICK_EXITS = 3 // then stop restarting it and tell the user
 const DIALOG_WINDOW_MS = 120_000 // look for the development-channels dialog this long
 const START_TIMEOUT_MS = 120_000 // a session that has not connected by then is stuck
+const STUCK_MS = (Number(process.env.TELEGRAM_ROUTER_STUCK_SEC) || 60) * 1000 // a session waiting this long gets its screen looked at
 const START_RETRY_MAX_MS = 5 * 60_000 // longest wait between attempts to open a session's tmux window
 const START_FAILURES_TOLD = 3 // then stop trying to open a session's window and tell its chat
 const MAX_SOCKET_LINE = 16 * 1024 * 1024 // a session's line longer than this is dropped
@@ -281,7 +286,14 @@ type Runtime = {
   makingRoom?: boolean // stopped to free room for another session, not gone yet
   startFailures?: number // tmux could not open its window this many times in a row
   retryStartAt?: number // after such a failure, do not try again before this
+  waitingSince?: number // when Claude Code last went "waiting" (a dialog, a prompt)
+  unanswered?: number // when a message reached it that Claude has not started working on
+  screenRead?: boolean // its screen was read during this wait
+  menu?: Menu // a dialog shown in the chat, its buttons live
 }
+
+/** A terminal dialog shown in the chat: what it was, and the messages with its buttons. */
+type Menu = { key: string; screen: Screen; text: string; messages: { chat: string; id: number }[] }
 
 /** A /restart: where to report, and how far it got. */
 type Restart = {
@@ -707,8 +719,11 @@ function deliver(slot: Slot, update: unknown): void {
   dirty = true
   // A session on its way out (/restart, idle stop, update) would take the
   // update with it: keep it for the next process, started once this one exits.
-  if (r.sock && !r.stopping) send(r.sock, { update })
-  else {
+  if (r.sock && !r.stopping) {
+    send(r.sock, { update })
+    const m = (update as { message?: Record<string, unknown> }).message
+    if (m && ACTIONABLE.some(k => k in m)) r.unanswered ??= Date.now()
+  } else {
     // Queue only what the session would act on, and only so much of it.
     const kind = queueKind(update, loadAccess(), r)
     if (kind === 'drop') return
@@ -1049,6 +1064,10 @@ async function handleUpdate(u: any): Promise<void> {
     await onRestartButton(cq, from)
     return
   }
+  if (typeof cq?.data === 'string' && cq.data.startsWith('menu:')) {
+    await onMenuButton(cq, from)
+    return
+  }
 
   // Direct messages (and plain groups): the main session, always running.
   if (chat.type === 'private' || !chat.is_forum) {
@@ -1315,6 +1334,167 @@ async function onRestartButton(cq: TgCallback, from: string): Promise<void> {
   else r.restart.whenIdle = true
 }
 
+// ---- dialogs only the terminal shows -----------------------------------------
+//
+// Some dialogs fire no hook and reach no channel, the usage-limit menu for
+// one: the session sits "waiting" and every message from the chat queues
+// behind it. A session waiting longer than STUCK_MS has its screen read; a
+// dialog there goes to the chat with a button per option, and a press is
+// typed into the window as arrow keys and Enter. Permission prompts are left
+// to the terminal (and to the Allow/Deny buttons server.ts relays): only Esc
+// is offered for them.
+
+function capturePane(slot: Slot): string | undefined {
+  try {
+    return tmux('capture-pane', '-p', '-t', windowTarget(slot.name))
+  } catch (err) {
+    ignored('capture pane of a waiting session', err)
+    return undefined
+  }
+}
+
+/** server.ts relayed a permission prompt with buttons since `since`: the chat has it already. */
+function relayedPermission(slot: Slot, since: number): boolean {
+  try {
+    const file = slot.name === 'main' ? 'last-permission-relay' : `last-permission-relay-${slot.name}`
+    return Number(readFileSync(join(STATE_DIR, file), 'utf8')) >= since - 5000
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Track how long a session has been waiting, or has left a message
+ * unanswered (a dialog may not mark the session "waiting"); read its screen
+ * once that lasted STUCK_MS.
+ */
+async function watchDialog(slot: Slot, r: Runtime): Promise<void> {
+  if (r.status === 'busy') r.unanswered = undefined
+  if (r.status === 'waiting') r.waitingSince ??= Date.now()
+  else r.waitingSince = undefined
+  const since = r.waitingSince ?? r.unanswered
+  if (since !== undefined) {
+    if (!r.menu && !r.screenRead && Date.now() - since >= STUCK_MS) await reportDialog(slot, r, since)
+    return
+  }
+  r.screenRead = false
+  const menu = r.menu
+  r.menu = undefined
+  if (menu) await closeMenu(menu, t('routerMenuGone'))
+}
+
+const MAX_SCREEN_CHARS = 2500
+
+/** Send the dialog on a waiting session's screen to its chat, with buttons. */
+async function reportDialog(slot: Slot, r: Runtime, since: number): Promise<void> {
+  r.screenRead = true
+  if (relayedPermission(slot, since)) return
+  const screen = capturePane(slot)
+  if (screen === undefined) return
+  if (hasInputBox(screen)) {
+    // Not blocked by a dialog (a message the plugin answered itself, say):
+    // look again at the next unanswered message, not only after a busy turn.
+    if (!r.waitingSince) {
+      r.unanswered = undefined
+      r.screenRead = false
+    }
+    return
+  }
+  const s = readScreen(screen)
+  if (!s.tail.length) return
+  // A group topic is read by every member: the terminal's own text (a
+  // command, a path) stays out of it, only the dialog's choices go there.
+  const group = !!slot.chat
+  const min = Math.max(1, Math.round((Date.now() - since) / 60_000))
+  const lines = [`<b>${html(t('routerMenuStuck', { name: displayName(slot), min }))}</b>`, html(t('routerMenuHint'))]
+  if (s.question.length && !(group && s.permission)) lines.push('', html(s.question.join('\n')))
+  if (s.options.length) lines.push('', ...s.options.map(o => html(`${o.n}. ${o.text}`)))
+  const note = s.permission ? 'routerMenuPermission' : s.options.length ? undefined : 'routerMenuNoOptions'
+  if (note) lines.push('', `<i>${html(t(note))}</i>`)
+  if (!group) {
+    const tail = s.tail.map(l => (l.length > 200 ? `${l.slice(0, 199)}…` : l)).join('\n')
+    lines.push('', html(t('routerMenuScreen')), `<blockquote expandable>${html(tail.slice(-MAX_SCREEN_CHARS))}</blockquote>`)
+  }
+  const text = lines.join('\n')
+  const rows = s.permission ? [] : s.options.map(o => [{ text: label(`${o.n}. ${o.text}`), callback_data: `menu:${o.n}:${slot.name}` }])
+  rows.push([{ text: t('routerMenuEsc'), callback_data: `menu:esc:${slot.name}` }])
+  const messages: Menu['messages'] = []
+  for (const chat of slot.chat ? [slot.chat] : loadAccess().allowFrom) {
+    const id = await post(chat, slot.thread, text, { parse_mode: 'HTML', reply_markup: { inline_keyboard: rows } })
+    if (id) messages.push({ chat, id })
+  }
+  if (messages.length) r.menu = { key: menuKey(s), screen: s, text, messages }
+  log(`${slot.name}: waiting ${min} min on a terminal dialog (${s.options.length} options${s.permission ? ', permission prompt' : ''}), told the chat`)
+}
+
+/** Take the buttons off a dialog's messages and say how it ended. */
+async function closeMenu(menu: Menu, outcome: string): Promise<void> {
+  for (const m of menu.messages) {
+    await api('editMessageText', { chat_id: m.chat, message_id: m.id, text: `${menu.text}\n\n<b>${html(outcome)}</b>`, parse_mode: 'HTML' }).catch(err =>
+      ignored('close a dialog message', err),
+    )
+  }
+}
+
+/** A press on a dialog's button: check the screen still shows it, then type the keys. */
+async function onMenuButton(cq: TgCallback, from: string): Promise<void> {
+  const [, choice, name] = String(cq.data).split(':')
+  const slot = name ? slots.get(name) : undefined
+  const chat = cq.message?.chat
+  const thread: number | undefined = cq.message?.is_topic_message ? cq.message.message_thread_id : undefined
+  const answer = (text?: string) => api('answerCallbackQuery', { callback_query_id: cq.id, ...(text ? { text } : {}) }).catch(() => {})
+  if (!slot || !chat || controlledSlot(chat, thread, from) !== slot) {
+    await answer()
+    return
+  }
+  const r = runtime(slot.name)
+  const menu = r.menu
+  if (!menu?.messages.some(m => m.chat === String(chat.id) && m.id === cq.message?.message_id)) {
+    await answer(t('routerRestartStale'))
+    return
+  }
+  // Keys go only to the dialog the chat was shown, never to whatever replaced it.
+  const screen = alive(r.pid) && r.status !== 'busy' ? capturePane(slot) : undefined
+  const now = screen === undefined || hasInputBox(screen) ? undefined : readScreen(screen)
+  if (!now || menuKey(now) !== menu.key) {
+    r.menu = undefined
+    r.screenRead = false // a dialog there now is reported on the next tick
+    await answer(t('routerMenuChanged'))
+    await closeMenu(menu, t('routerMenuChanged'))
+    return
+  }
+  const option = now.options.find(o => String(o.n) === choice)
+  const keys = choice === 'esc' ? ['Escape'] : now.permission || !option ? undefined : keysFor(now, option.n)
+  if (!keys) {
+    await answer(t('routerRestartStale'))
+    return
+  }
+  await answer()
+  r.menu = undefined // the tick must not close it while the keys take effect
+  try {
+    for (const key of keys) {
+      tmux('send-keys', '-t', windowTarget(slot.name), key)
+      await sleep(150)
+    }
+  } catch (err) {
+    ignored('type keys into a dialog', err)
+  }
+  log(`${slot.name}: pressed ${keys.join(' ')} in a terminal dialog (${choice === 'esc' ? 'Esc' : `option ${choice}`})`)
+  await sleep(1500)
+  const after = alive(r.pid) ? capturePane(slot) : undefined
+  if (after !== undefined && !hasInputBox(after) && menuKey(readScreen(after)) === menu.key) {
+    // Nothing happened: keep the buttons for another try.
+    r.menu ??= menu
+    await api('sendMessage', { chat_id: String(chat.id), text: t('routerMenuNoEffect'), ...(thread ? { message_thread_id: thread } : {}) }).catch(() => {})
+    return
+  }
+  await closeMenu(menu, option ? t('routerMenuChose', { option: `${option.n}. ${option.text}` }) : t('routerMenuEscaped'))
+  // A dialog that follows this one is reported within seconds, not after another STUCK_MS.
+  r.screenRead = false
+  if (r.waitingSince) r.waitingSince = Date.now() - STUCK_MS + 5000
+  if (r.unanswered) r.unanswered = Date.now() - STUCK_MS + 5000
+}
+
 // ---- supervision loop -----------------------------------------------------
 
 async function tick(): Promise<void> {
@@ -1343,6 +1523,7 @@ async function tick(): Promise<void> {
       r.version = (info as { version?: string } | undefined)?.version ?? r.version
       if (r.status && r.status !== 'idle') slot.lastActive = Date.now()
       confirmDialog(slot, r)
+      await watchDialog(slot, r)
       if (r.restart?.whenIdle && r.status === 'idle' && !r.stopping) beginRestart(slot)
       if (!r.connected && !r.stopping && Date.now() - r.startedAt > START_TIMEOUT_MS) await startTimedOut(slot, r)
       if (!slot.pinned && r.status === 'idle' && !r.queue.length && Date.now() - slot.lastActive > IDLE_MS && !r.stopping) {
@@ -1358,6 +1539,11 @@ async function tick(): Promise<void> {
       r.sock = undefined
       r.status = undefined
       r.makingRoom = undefined
+      r.waitingSince = undefined
+      r.unanswered = undefined
+      r.screenRead = false
+      if (r.menu) await closeMenu(r.menu, t('routerMenuExited'))
+      r.menu = undefined
       if (planned) {
         log(`${slot.name}: stopped`)
         slot.busy = undefined

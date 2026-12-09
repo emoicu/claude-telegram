@@ -29,7 +29,11 @@ The router hands a session's messages only to a process of that session's tmux w
 
 ## Unattended start
 
-The plugin is not on Claude Code's channel allowlist, so it is loaded with `--dangerously-load-development-channels`, and Claude Code asks you to confirm that at every start. In router and service mode nobody is at the terminal: the router reads the session's screen and presses Enter on that dialog ("Loading development channels"), and on nothing else. Running the router means accepting that dialog for every session it starts.
+The plugin is not on Claude Code's channel allowlist, so it is loaded with `--dangerously-load-development-channels`, and Claude Code asks you to confirm that at every start. In router and service mode nobody is at the terminal: the router reads the session's screen and presses Enter on that dialog ("Loading development channels"); on its own it presses nothing else. Running the router means accepting that dialog for every session it starts.
+
+## Terminal dialogs
+
+Some dialogs are drawn only in the terminal and reach no hook or channel, Claude Code's usage-limit menu for one. When a session has been "waiting", or has left a message unanswered, for a minute (`TELEGRAM_ROUTER_STUCK_SEC`), the router reads its screen; if a dialog replaced the input box, it posts the dialog's question and options to the session's chat, with a button per option and one for Esc. A press is typed into the window as arrow keys and Enter (or Escape), only by someone who may control that chat's session (the same check as `/restart`), and only while the screen still shows the same dialog. A dialog that looks like a permission prompt gets only the Esc button: it is answered at the terminal, or with the Allow / Deny buttons the channel relays. In a direct message the notice also carries the last lines of the screen; a group topic gets only the dialog's question and options, and not even the question of a permission prompt.
 
 ## Secrets and local files
 

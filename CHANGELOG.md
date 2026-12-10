@@ -2,6 +2,12 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.18.1] - 2026-12-10
+
+### Fixed
+
+- **`/usage` closes its panel again on Claude Code 2.1.341.** That version writes its key hints in lower case ("esc to close"), so the helper no longer recognised the open panel, left it open and the session sat "waiting" with every later message queued behind it. The panel is now recognised whatever the case.
+
 ## [1.18.0] - 2026-12-10
 
 ### Changed

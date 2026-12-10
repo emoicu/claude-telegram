@@ -108,6 +108,8 @@ describe('reading the screen', () => {
       '',
     ].join('\n')
     expect(usagePanelOpen(panel)).toBe(true)
+    // Claude Code 2.1.341 writes its key hints in lower case.
+    expect(usagePanelOpen(panel.replace('Esc to close', 'esc to close'))).toBe(true)
     // A permission prompt: no tab row, and Esc cancels rather than closes.
     expect(usagePanelOpen(['Bash command', '  rm -rf build', ' ❯ 1. Yes', '   2. No', 'Esc to cancel'].join('\n'))).toBe(false)
     // The tab row alone, with something else under it, is not the open panel.

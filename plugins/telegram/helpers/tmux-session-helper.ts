@@ -280,10 +280,11 @@ async function jobNew(pane: string): Promise<void> {
  * Whether the screen shows Claude Code's settings panel opened by /usage:
  * its tab row (Settings, Status, Config, Usage) and, as its last line, the
  * "Esc to close" footer. A permission prompt or another dialog has neither.
+ * Case is ignored: Claude Code 2.1.341 writes its key hints in lower case.
  */
 export function usagePanelOpen(screen: string): boolean {
   const lines = screen.split('\n').filter(l => l.trim())
-  return /Esc to close/.test(lines.at(-1) ?? '') && lines.some(l => /^\s*Settings\s+Status\s+Config\s+Usage\b/.test(l))
+  return /esc to close/i.test(lines.at(-1) ?? '') && lines.some(l => /^\s*Settings\s+Status\s+Config\s+Usage\b/i.test(l))
 }
 
 /**

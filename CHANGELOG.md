@@ -2,6 +2,12 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.18.0] - 2026-12-10
+
+### Changed
+
+- **A dialog reaches the chat within seconds.** A session that Claude Code marks "waiting" has its screen read after 10 seconds instead of a minute (`TELEGRAM_ROUTER_WAIT_SEC`), so a menu that blocks it shows up as a card almost at once. A session that has left a message unanswered without going "waiting" is still looked at after a minute (`TELEGRAM_ROUTER_STUCK_SEC`), since a long turn is not a stuck one.
+
 ## [1.17.0] - 2026-12-09
 
 ### Changed

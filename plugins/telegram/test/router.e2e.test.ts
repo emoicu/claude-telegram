@@ -647,7 +647,8 @@ describe.skipIf(!HAS_TMUX)('terminal dialogs', () => {
   const buttonsOf = (c: Call) => c.body.reply_markup.inline_keyboard.flat().map((b: { callback_data: string }) => b.callback_data)
 
   test('a menu only the terminal shows reaches the chat, and a button chooses there', async () => {
-    await restartRouter({ TELEGRAM_ROUTER_STUCK_SEC: '2' })
+    // Only the "waiting" delay is short: a waiting session does not wait for STUCK_SEC.
+    await restartRouter({ TELEGRAM_ROUTER_WAIT_SEC: '2' })
     writeFileSync(join(claudeDir, 'fake-screen'), LIMIT)
     setStatus('waiting')
     const notice = await tg.waitFor(said(/Session stuck/), 'dialog notice', 15_000)
@@ -683,7 +684,7 @@ describe.skipIf(!HAS_TMUX)('terminal dialogs', () => {
   }, 60_000)
 
   test('a permission prompt gets only Esc, and the notice closes when it is answered in the terminal', async () => {
-    await restartRouter({ TELEGRAM_ROUTER_STUCK_SEC: '2' })
+    await restartRouter({ TELEGRAM_ROUTER_WAIT_SEC: '2' })
     writeFileSync(join(claudeDir, 'fake-screen'), PERMISSION)
     setStatus('waiting')
     const notice = await tg.waitFor(said(/Session stuck/), 'dialog notice', 15_000)
@@ -714,7 +715,7 @@ describe.skipIf(!HAS_TMUX)('terminal dialogs', () => {
   }, 60_000)
 
   test('a session waiting with its input box on screen is not reported', async () => {
-    await restartRouter({ TELEGRAM_ROUTER_STUCK_SEC: '1' })
+    await restartRouter({ TELEGRAM_ROUTER_WAIT_SEC: '1' })
     writeFileSync(join(claudeDir, 'fake-screen'), `⏺ Hi\n${RULE}\n❯ \n${RULE}\n`)
     setStatus('waiting')
     await Bun.sleep(7000)

@@ -31,9 +31,11 @@
  *   TELEGRAM_ROUTER_SELF_UPDATE 1: exit once a newer version of this plugin is installed, for a
  *                               supervisor loop that restarts the router from the newest copy
  *                               (service/supervisor.ts)
- *   TELEGRAM_ROUTER_STUCK_SEC   a session "waiting" this long has its screen read; a dialog only the terminal
+ *   TELEGRAM_ROUTER_WAIT_SEC    a session "waiting" this long has its screen read; a dialog only the terminal
  *                               shows (the usage-limit menu, say) is sent to the chat with a button per option
- *                               (default 60)
+ *                               (default 10)
+ *   TELEGRAM_ROUTER_STUCK_SEC   the same for a session that has left a message unanswered without going
+ *                               "waiting" (default 60)
  *   TELEGRAM_ROUTER_CHANGELOG   where to read Claude Code's changelog, sent to the chat after main
  *                               restarts for a Claude Code update, translated by the session when
  *                               the bot's language is not English (default: the CHANGELOG.md of
@@ -101,7 +103,8 @@ const QUICK_EXIT_MS = 60_000 // a session that dies sooner than this "crashed qu
 const MAX_QUICK_EXITS = 3 // then stop restarting it and tell the user
 const DIALOG_WINDOW_MS = 120_000 // look for the development-channels dialog this long
 const START_TIMEOUT_MS = 120_000 // a session that has not connected by then is stuck
-const STUCK_MS = (Number(process.env.TELEGRAM_ROUTER_STUCK_SEC) || 60) * 1000 // a session waiting this long gets its screen looked at
+const WAIT_MS = (Number(process.env.TELEGRAM_ROUTER_WAIT_SEC) || 10) * 1000 // a session "waiting" this long gets its screen looked at
+const STUCK_MS = (Number(process.env.TELEGRAM_ROUTER_STUCK_SEC) || 60) * 1000 // so does one that left a message unanswered this long
 const START_RETRY_MAX_MS = 5 * 60_000 // longest wait between attempts to open a session's tmux window
 const START_FAILURES_TOLD = 3 // then stop trying to open a session's window and tell its chat
 const MAX_SOCKET_LINE = 16 * 1024 * 1024 // a session's line longer than this is dropped
@@ -1342,7 +1345,8 @@ async function onRestartButton(cq: TgCallback, from: string): Promise<void> {
 //
 // Some dialogs fire no hook and reach no channel, the usage-limit menu for
 // one: the session sits "waiting" and every message from the chat queues
-// behind it. A session waiting longer than STUCK_MS has its screen read; a
+// behind it. A session "waiting" longer than WAIT_MS, or that has left a
+// message unanswered longer than STUCK_MS, has its screen read; a
 // dialog there goes to the chat with a button per option, and a press is
 // typed into the window as arrow keys and Enter. Permission prompts are left
 // to the terminal (and to the Allow/Deny buttons server.ts relays): only Esc
@@ -1370,7 +1374,7 @@ function relayedPermission(slot: Slot, since: number): boolean {
 /**
  * Track how long a session has been waiting, or has left a message
  * unanswered (a dialog may not mark the session "waiting"); read its screen
- * once that lasted STUCK_MS.
+ * once that lasted WAIT_MS or STUCK_MS.
  */
 async function watchDialog(slot: Slot, r: Runtime): Promise<void> {
   if (r.status === 'busy') {
@@ -1381,7 +1385,8 @@ async function watchDialog(slot: Slot, r: Runtime): Promise<void> {
   else r.waitingSince = undefined
   const since = r.waitingSince ?? r.unanswered
   if (since !== undefined) {
-    if (!r.menu && !r.screenRead && Date.now() - since >= STUCK_MS) await reportDialog(slot, r, since)
+    const after = r.waitingSince !== undefined ? WAIT_MS : STUCK_MS
+    if (!r.menu && !r.screenRead && Date.now() - since >= after) await reportDialog(slot, r, since)
     return
   }
   r.screenRead = false
@@ -1561,7 +1566,7 @@ async function onMenuButton(cq: TgCallback, from: string): Promise<void> {
   await closeMenu(menu, option ? t('routerMenuChose', { option: `${option.n}. ${option.text}` }) : t('routerMenuEscaped'))
   // A dialog that follows this one is reported within seconds, not after another STUCK_MS.
   r.screenRead = false
-  if (r.waitingSince) r.waitingSince = Date.now() - STUCK_MS + 5000
+  if (r.waitingSince) r.waitingSince = Date.now() - WAIT_MS + Math.min(5000, WAIT_MS)
   if (r.unanswered) r.unanswered = Date.now() - STUCK_MS + 5000
 }
 

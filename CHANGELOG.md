@@ -12,6 +12,10 @@ All notable changes to this plugin. The format follows [Keep a Changelog](https:
 
 - Code that existed in several copies is shared now, with no change in behaviour: state paths, `.env` and the token (`lib/env.ts`), finding the Claude Code process (`lib/ancestor.ts`), the scheduled-message loop, fenced-code tracking, and the checks in front of commands and router buttons.
 
+### Security
+
+- `cross-spawn` (used by the MCP SDK) goes from 7.1.0 to 7.1.1, which fixes a command injection on Windows (GHSA-w3gc-668g-rf8f).
+
 ## [1.18.1] - 2026-12-10
 
 ### Fixed

@@ -45,14 +45,15 @@
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { cpus, homedir, loadavg } from 'node:os'
+import { cpus, loadavg } from 'node:os'
 import { basename, join } from 'node:path'
 import type { Socket } from 'bun'
+import { apiRoot, CLAUDE_DIR, loadEnvFile, readToken, STATE_DIR } from './lib/env.ts'
 import { createLogger, parseLevel } from './lib/log.ts'
 import { mdList, mdSpaced, plainMarkdown } from './lib/format.ts'
 import { type Key, translator } from './lib/i18n.ts'
 import { retryDelayMs } from './lib/retry.ts'
-import { deliverDue, scheduleDir, scheduledSender } from './lib/schedule.ts'
+import { scheduleDir, startDelivery } from './lib/schedule.ts'
 import { pollFileSlot } from './lib/polls.ts'
 import { descendsFrom, isAlive, memInfoMB, parentsFromPs } from './lib/proc.ts'
 import { isNewer } from './lib/version.ts'
@@ -62,15 +63,10 @@ import { type DialogKind, dialogKind, hasInputBox, html, keysFor, menuKey, readS
 
 // ---- config ---------------------------------------------------------------
 
-const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude')
-const STATE_DIR = process.env.TELEGRAM_STATE_DIR ?? join(CLAUDE_DIR, 'channels', 'telegram')
 // Settings can live in the state dir's .env next to the token (real env
 // wins), so a service needs no wrapper script to set them.
 try {
-  for (const line of readFileSync(join(STATE_DIR, '.env'), 'utf8').split('\n')) {
-    const m = /^(\w+)=(.*)$/.exec(line)
-    if (m && process.env[m[1]!] === undefined) process.env[m[1]!] = m[2]!
-  }
+  loadEnvFile()
 } catch {
   // No .env: readToken() below says so if the token is missing too.
 }
@@ -132,16 +128,11 @@ function tmuxSessionName(): string {
   return 'claude'
 }
 
-function readToken(): string {
-  if (process.env.TELEGRAM_BOT_TOKEN) return process.env.TELEGRAM_BOT_TOKEN
-  for (const line of readFileSync(join(STATE_DIR, '.env'), 'utf8').split('\n')) {
-    const m = /^TELEGRAM_BOT_TOKEN=(.*)$/.exec(line)
-    if (m) return m[1]!.trim()
-  }
-  throw new Error(`no TELEGRAM_BOT_TOKEN in ${STATE_DIR}/.env`)
+function fail(why: string): never {
+  throw new Error(why)
 }
 
-const TOKEN = readToken()
+const TOKEN = readToken() ?? fail(`no TELEGRAM_BOT_TOKEN in ${STATE_DIR}/.env`)
 
 // ---- small utilities ------------------------------------------------------
 
@@ -171,8 +162,7 @@ function tmux(...args: string[]): string {
 }
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
-// Bot API base URL: a self-hosted Bot API server, or a fake one in tests.
-const API_ROOT = (process.env.TELEGRAM_API_ROOT || 'https://api.telegram.org').replace(/\/+$/, '')
+const API_ROOT = apiRoot()
 
 async function api(method: string, body: Record<string, unknown> = {}): Promise<any> {
   // A half-dead connection would otherwise hang the poll loop for good:
@@ -1318,16 +1308,24 @@ async function onRestartCommand(msg: TgMessage, from: string): Promise<void> {
   })
 }
 
-async function onRestartButton(cq: TgCallback, from: string): Promise<void> {
+/** A press on one of the router's buttons (`<kind>:<choice>:<slot>`): what it asks for, and whether this person may. */
+function readPress(cq: TgCallback, from: string) {
   const [, choice, name] = String(cq.data).split(':')
   const slot = name ? slots.get(name) : undefined
   const chat = cq.message?.chat
   const thread: number | undefined = cq.message?.is_topic_message ? cq.message.message_thread_id : undefined
   const answer = (text?: string) => api('answerCallbackQuery', { callback_query_id: cq.id, ...(text ? { text } : {}) }).catch(() => {})
-  if (!slot || !chat || controlledSlot(chat, thread, from) !== slot) {
+  const target = slot && chat && controlledSlot(chat, thread, from) === slot ? { slot, chat } : undefined
+  return { choice, target, answer, thread }
+}
+
+async function onRestartButton(cq: TgCallback, from: string): Promise<void> {
+  const { choice, target, answer } = readPress(cq, from)
+  if (!target) {
     await answer()
     return
   }
+  const { slot, chat } = target
   const r = runtime(slot.name)
   if (!r.restart || r.restart.stopped || r.restart.relaunched || r.restart.message !== cq.message?.message_id) {
     await answer(t('routerRestartStale'))
@@ -1509,15 +1507,12 @@ async function closeMenu(menu: Menu, outcome: string): Promise<void> {
 
 /** A press on a dialog's button: check the screen still shows it, then type the keys. */
 async function onMenuButton(cq: TgCallback, from: string): Promise<void> {
-  const [, choice, name] = String(cq.data).split(':')
-  const slot = name ? slots.get(name) : undefined
-  const chat = cq.message?.chat
-  const thread: number | undefined = cq.message?.is_topic_message ? cq.message.message_thread_id : undefined
-  const answer = (text?: string) => api('answerCallbackQuery', { callback_query_id: cq.id, ...(text ? { text } : {}) }).catch(() => {})
-  if (!slot || !chat || controlledSlot(chat, thread, from) !== slot) {
+  const { choice, target, answer, thread } = readPress(cq, from)
+  if (!target) {
     await answer()
     return
   }
+  const { slot, chat } = target
   const r = runtime(slot.name)
   const menu = r.menu
   if (!menu?.messages.some(m => m.chat === String(chat.id) && m.id === cq.message?.message_id)) {
@@ -1898,26 +1893,16 @@ runTick()
 
 // Scheduled messages (the schedule tool): the router is the one process that
 // is always up, so it sends them, whether or not their session still runs.
-const SCHEDULE_EVERY_MS = 15_000
-const sendScheduled = scheduledSender(api)
-let scheduling = false
-setInterval(() => {
-  if (scheduling) return
-  scheduling = true
-  const access = loadAccess()
-  void deliverDue(
-    scheduleDir(STATE_DIR),
-    Date.now(),
-    sendScheduled,
-    chat => access.allowFrom.includes(chat) || chat in access.groups,
-    (what, err) => (err === undefined ? logger.warn(what) : logger.warn(what, err)),
-  )
-    .then(n => n && log(`sent ${n} scheduled message(s)`))
-    .catch(err => logger.warn('scheduled delivery', err))
-    .finally(() => {
-      scheduling = false
-    })
-}, SCHEDULE_EVERY_MS)
+startDelivery(
+  scheduleDir(STATE_DIR),
+  api,
+  () => {
+    const access = loadAccess()
+    return chat => access.allowFrom.includes(chat) || chat in access.groups
+  },
+  (...what) => logger.warn(...what),
+  n => log(`sent ${n} scheduled message(s)`),
+)
 
 process.on('SIGTERM', () => process.exit(0))
 process.on('SIGINT', () => process.exit(0))

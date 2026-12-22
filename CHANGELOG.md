@@ -2,6 +2,16 @@
 
 All notable changes to this plugin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/) from 1.0.0 on.
 
+## [1.19.0] - 2026-12-22
+
+### Added
+
+- **Rich replies have room to breathe.** Claude tends to write lists and section titles without blank lines, which Telegram draws as one dense block on a phone. Rich replies, edits and scheduled messages now get a blank line between list items and an empty line before each section (a line that is all bold) and before the text after a list. A list of more than 8 items that each fit on one line stays compact, sub-items stay with their item, and short replies, code, tables and quotes are sent as written. Text that is spaced already is not spaced again. `TELEGRAM_REPLY_SPACING=off` turns it off.
+
+### Changed
+
+- Code that existed in several copies is shared now, with no change in behaviour: state paths, `.env` and the token (`lib/env.ts`), finding the Claude Code process (`lib/ancestor.ts`), the scheduled-message loop, fenced-code tracking, and the checks in front of commands and router buttons.
+
 ## [1.18.1] - 2026-12-10
 
 ### Fixed

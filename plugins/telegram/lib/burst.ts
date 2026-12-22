@@ -107,8 +107,6 @@ export function mergeBurst(items: BurstItem[]): BurstItem {
 
 type Pending = { chat: string; items: BurstItem[]; chars: number; first: number; timer?: unknown }
 
-export type Burster = ReturnType<typeof createBurster>
-
 export function createBurster(opts: {
   deliver: (item: BurstItem) => void
   now?: () => number

@@ -2,19 +2,15 @@
 // the .env file, logging, and how this process was started (channel mode,
 // router slot, forum topic). Importing it loads .env into process.env.
 
-import { chmodSync, readFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
-import { homedir } from 'node:os'
+import { chmodSync } from 'node:fs'
 import { join } from 'node:path'
+import { claudeAncestor } from '../lib/ancestor.ts'
+import { apiRoot, CLAUDE_DIR, ENV_FILE, loadEnvFile, STATE_DIR } from '../lib/env.ts'
 import { translator } from '../lib/i18n.ts'
 import { createLogger, parseLevel } from '../lib/log.ts'
 
-/** Claude Code's configuration directory (sessions, transcripts, settings). */
-const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude')
-const STATE_DIR = process.env.TELEGRAM_STATE_DIR ?? join(CLAUDE_DIR, 'channels', 'telegram')
 const ACCESS_FILE = join(STATE_DIR, 'access.json')
 const APPROVED_DIR = join(STATE_DIR, 'approved')
-const ENV_FILE = join(STATE_DIR, '.env')
 
 // Load ~/.claude/channels/telegram/.env into process.env. Real env wins.
 // Plugin-spawned servers don't get an env block — this is where the token lives.
@@ -22,10 +18,7 @@ let envError: unknown
 try {
   // Token is a credential — lock to owner. No-op on Windows (would need ACLs).
   chmodSync(ENV_FILE, 0o600)
-  for (const line of readFileSync(ENV_FILE, 'utf8').split('\n')) {
-    const m = line.match(/^(\w+)=(.*)$/)
-    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2]
-  }
+  loadEnvFile()
 } catch (err) {
   envError = err
 }
@@ -69,32 +62,14 @@ function detectChannelMode(): { poll: boolean; reason: string; claudePid?: numbe
     return { poll: true, reason: 'TELEGRAM_CHANNEL_MODE=always', ...(pid ? { claudePid: pid } : {}) }
   }
   if (override === 'never') return { poll: false, reason: 'TELEGRAM_CHANNEL_MODE=never' }
-  let pid = process.ppid
-  for (let depth = 0; depth < 12 && pid > 1; depth++) {
-    let line: string
-    try {
-      line = execFileSync('ps', ['-o', 'ppid=,args=', '-p', String(pid)], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim()
-    } catch {
-      break
-    }
-    const m = /^(\d+)\s+(.*)$/s.exec(line)
-    if (!m) break
-    const args = m[2]
-    const exe = args.split(/\s+/)[0] ?? ''
-    const isClaude = /(^|\/)claude$/.test(exe) || /\/claude\/versions\/[^/\s]+$/.test(exe)
-    if (isClaude) {
-      const hasFlag = /--(channels|dangerously-load-development-channels)\b/.test(args)
-      const namesUs = /\bplugin:telegram@|\bserver:telegram\b/.test(args)
-      return hasFlag && namesUs
-        ? { poll: true, reason: `channel enabled in claude pid=${pid}`, claudePid: pid }
-        : { poll: false, reason: `claude pid=${pid} did not load telegram as a channel`, claudePid: pid }
-    }
-    pid = parseInt(m[1], 10)
+  const claude = claudeAncestor()
+  if (!claude) return { poll: true, reason: 'no Claude Code ancestor found, polling as upstream does' }
+  const { pid, isChannel } = claude
+  return {
+    poll: isChannel,
+    reason: isChannel ? `channel enabled in claude pid=${pid}` : `claude pid=${pid} did not load telegram as a channel`,
+    claudePid: pid,
   }
-  return { poll: true, reason: 'no Claude Code ancestor found, polling as upstream does' }
 }
 const channelMode = detectChannelMode()
 
@@ -113,8 +88,7 @@ const TOPIC_CHAT = process.env.TELEGRAM_TOPIC_CHAT || undefined
 const TOPIC_THREAD = Number(process.env.TELEGRAM_TOPIC_THREAD) || undefined
 const routed = channelMode.poll && !!ROUTER_SOCKET
 
-// Bot API base URL: a self-hosted Bot API server, or a fake one in tests.
-const API_ROOT = (process.env.TELEGRAM_API_ROOT || 'https://api.telegram.org').replace(/\/+$/, '')
+const API_ROOT = apiRoot()
 
 export {
   ACCESS_FILE, API_ROOT, APPROVED_DIR, channelMode, CLAUDE_DIR, ENV_FILE, ignored, INBOX_DIR, log, PID_FILE, ROUTER_SOCKET, routed, SLOT,

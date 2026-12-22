@@ -191,6 +191,13 @@ describe('scheduledSender', () => {
     await scheduledSender(api)(msg())
     expect(calls).toEqual(['sendRichMessage'])
   })
+  test('spaces out a list like a rich reply', async () => {
+    let body: any
+    await scheduledSender(async (_, b) => {
+      body = b
+    })(msg({ text: '- a\n- b' }))
+    expect(body.rich_message.markdown).toBe('- a\n\n- b')
+  })
   test('falls back to plain text when Telegram rejects the rich message', async () => {
     for (const err of [Object.assign(new Error('Bad Request'), { code: 400 }), { error_code: 400, description: 'Bad Request' }]) {
       const { calls, api } = apiWith(err)

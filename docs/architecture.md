@@ -22,7 +22,7 @@ Telegram ──long polling──▶ router.ts ──unix socket──▶ server
 
 ## Code layout
 
-- `lib/` pure functions with unit tests next to them: access rules, formatting and time tokens, logging, retry policy, schedule, Always allow store, activity, doctor checks, shortcuts, transcript scanning.
+- `lib/` functions shared by the processes, mostly pure, with unit tests next to them: state paths and `.env`, finding the Claude Code process, access rules, formatting and time tokens, reply spacing, logging, retry policy, schedule, Always allow store, activity, doctor checks, shortcuts, transcript scanning.
 - `core/` stateful parts of the server: configuration (`config.ts`), access state and gates, permission relay, inbox pruning, doctor facts.
 - `server.ts` wires them to grammY and the MCP SDK; `router.ts` is self-contained apart from `lib/`.
 - `helpers/tmux-session-helper.ts` is the built-in command helper for `/new`, `/model`, `/effort`, `/usage`.

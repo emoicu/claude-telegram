@@ -10,6 +10,7 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expandTimes, parseTime } from './format.ts'
+import { roomy } from './spacing.ts'
 
 export type Repeat = 'daily' | 'weekly'
 
@@ -230,10 +231,35 @@ export function scheduledSender(api: Api): Send {
   return async s => {
     const base = { chat_id: s.chat_id, ...(s.thread ? { message_thread_id: s.thread } : {}) }
     try {
-      await api('sendRichMessage', { ...base, rich_message: { markdown: expandTimes(s.text, 'rich') } })
+      await api('sendRichMessage', { ...base, rich_message: { markdown: roomy(expandTimes(s.text, 'rich')) } })
     } catch (err) {
       if (!rejectedByTelegram(err)) throw err
       await api('sendMessage', { ...base, text: expandTimes(s.text, 'text') })
     }
   }
+}
+
+/** How often the polling process looks for due messages. */
+const CHECK_EVERY_MS = 15_000
+
+/** Deliver due messages every 15 s, one round at a time. `allowed` is asked anew each round. */
+export function startDelivery(
+  dir: string,
+  api: Api,
+  allowed: () => (chat: string) => boolean,
+  warn: (what: string, err?: unknown) => void,
+  onSent: (n: number) => void = () => {},
+): ReturnType<typeof setInterval> {
+  const send = scheduledSender(api)
+  let busy = false
+  return setInterval(() => {
+    if (busy) return
+    busy = true
+    void deliverDue(dir, Date.now(), send, allowed(), (what, err) => (err === undefined ? warn(what) : warn(what, err)))
+      .then(n => n && onSent(n))
+      .catch(err => warn('scheduled delivery', err))
+      .finally(() => {
+        busy = false
+      })
+  }, CHECK_EVERY_MS)
 }

@@ -27,9 +27,10 @@ import {
 import { scanTranscriptTail } from './lib/transcript.ts'
 import { usageBar } from './lib/usage.ts'
 import {
-  cancelScheduled, deliverDue, describeScheduled, listScheduled, MAX_PER_CHAT, MAX_TEXT, newId, parseWhen, type Repeat,
-  saveScheduled, scheduleDir, scheduledSender,
+  cancelScheduled, describeScheduled, listScheduled, MAX_PER_CHAT, MAX_TEXT, newId, parseWhen, type Repeat,
+  saveScheduled, scheduleDir, startDelivery,
 } from './lib/schedule.ts'
+import { RICH_LIMIT, roomy } from './lib/spacing.ts'
 import { channelMarker, inStartupWindow } from './lib/delivery.ts'
 import { type BurstItem, burstGap, createBurster, TEXT_GAP_MS } from './lib/burst.ts'
 import { describeMessage } from './lib/inbound-text.ts'
@@ -50,7 +51,7 @@ import { activityFile, readActivity, stopFlagFile } from './lib/activity.ts'
 import { retryDelayMs } from './lib/retry.ts'
 import { handlePermissionButtons, relayPermissionRequests } from './core/permissions.ts'
 import {
-  assertAllowedChat, assertSendable, buttonGate, SEND_DIR, dmCommandGate, gate as gateWith, loadAccess, startApprovalPolling,
+  assertAllowedChat, assertSendable, buttonGate, SEND_DIR, dmCommandGate, gate as gateWith, loadAccess, pairedCommand, startApprovalPolling,
 } from './core/access-store.ts'
 
 if (!TOKEN) {
@@ -176,20 +177,15 @@ if (channelMode.poll && (!routed || SLOT === 'main')) startApprovalPolling(bot)
 // Scheduled messages (the schedule tool) in single mode: the polling server
 // sends them. In router mode the router does, since sessions come and go.
 if (channelMode.poll && !routed) {
-  const sendScheduled = scheduledSender((method, body) => (bot.api.raw as any)[method](body))
-  let scheduling = false
-  setInterval(() => {
-    if (scheduling) return
-    scheduling = true
-    const access = loadAccess()
-    void deliverDue(scheduleDir(STATE_DIR), Date.now(), sendScheduled, chat => isAllowedChat(access, chat), (what, err) =>
-      err === undefined ? log.warn(what) : log.warn(what, err),
-    )
-      .catch(err => log.warn('scheduled delivery', err))
-      .finally(() => {
-        scheduling = false
-      })
-  }, 15_000).unref()
+  startDelivery(
+    scheduleDir(STATE_DIR),
+    (method, body) => (bot.api.raw as any)[method](body),
+    () => {
+      const access = loadAccess()
+      return chat => isAllowedChat(access, chat)
+    },
+    (...what) => log.warn(...what),
+  ).unref()
 }
 
 // Telegram caps messages at 4096 chars. Split long replies, preferring
@@ -413,7 +409,6 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
   ],
 }))
 
-const RICH_LIMIT = 32768
 // LOCAL PATCH: text and markdownv2 replies longer than this many characters,
 // and rich ones longer than one rich message, go as a .md file
 // (lib/long-reply.ts); 0 never sends one unless asked to.
@@ -665,7 +660,7 @@ async function showProgress(chat: string, title: string | undefined, steps: Step
   let id: number
   let rich = true
   try {
-    id = (await sendRich(chat, expandTimes(renderChecklist(title, steps, started, true, t), 'rich'))).message_id
+    id = (await sendRich(chat, richMarkdown(expandTimes(renderChecklist(title, steps, started, true, t), 'rich')))).message_id
   } catch {
     rich = false
     id = (await bot.api.sendMessage(chat, expandTimes(renderChecklist(title, steps, started, false, t), 'text'))).message_id
@@ -689,12 +684,15 @@ function richMarkdown(md: string): string {
   return escapeTightHashes(narrowTables(md, TABLE_MAX_WIDTH))
 }
 
-/** Send a Bot API 10.1 rich message written in GitHub-flavored Markdown. */
+/** The same for what Claude wrote: with room between list items and sections (lib/spacing.ts). */
+const replyMarkdown = (md: string) => roomy(richMarkdown(md))
+
+/** Send a Bot API 10.1 rich message, its Markdown already as Telegram should get it. */
 async function sendRich(chat_id: string, markdown: string, replyTo?: number, effect?: string, silent = false): Promise<{ message_id: number }> {
   const send = (fx?: string) =>
     (bot.api.raw as any).sendRichMessage({
       chat_id,
-      rich_message: { markdown: richMarkdown(markdown) },
+      rich_message: { markdown },
       ...(replyTo != null ? { reply_parameters: { message_id: replyTo } } : {}),
       ...(silent ? { disable_notification: true } : {}),
       ...(fx ? { message_effect_id: fx } : {}),
@@ -808,7 +806,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           try {
             for (; i < parts.length; i++) {
               const shouldReplyTo = reply_to != null && replyMode !== 'off' && (replyMode === 'all' || i === 0)
-              const sent = await sendRich(chat_id, expandTimes(parts[i]!, 'rich'), shouldReplyTo ? reply_to : undefined, i === 0 ? takeEffect() : undefined, silent)
+              const sent = await sendRich(chat_id, replyMarkdown(expandTimes(parts[i]!, 'rich')), shouldReplyTo ? reply_to : undefined, i === 0 ? takeEffect() : undefined, silent)
               sentIds.push(sent.message_id)
             }
           } catch (err) {
@@ -919,24 +917,21 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         assertAllowedChat(args.chat_id as string)
         const editFormat = (args.format as string | undefined) ?? 'text'
         const editParseMode = editFormat === 'markdownv2' ? 'MarkdownV2' as const : undefined
-        if (editFormat === 'rich') {
-          const edited = await (bot.api.raw as any).editMessageText({
-            chat_id: args.chat_id as string,
-            message_id: Number(args.message_id),
-            rich_message: { markdown: richMarkdown(expandTimes(args.text as string, 'rich')) },
-          })
-          const id = typeof edited === 'object' ? edited.message_id : args.message_id
-          return { content: [{ type: 'text', text: `edited (id: ${id})` }] }
-        }
-        const edited = await bot.api.editMessageText(
-          args.chat_id as string,
-          Number(args.message_id),
-          expandTimes(args.text as string, editParseMode ? 'markdownv2' : 'text'),
-          {
-            ...(editParseMode ? { parse_mode: editParseMode } : {}),
-            ...(args.link_preview === false ? { link_preview_options: { is_disabled: true } } : {}),
-          },
-        )
+        const edited = editFormat === 'rich'
+          ? await (bot.api.raw as any).editMessageText({
+              chat_id: args.chat_id as string,
+              message_id: Number(args.message_id),
+              rich_message: { markdown: replyMarkdown(expandTimes(args.text as string, 'rich')) },
+            })
+          : await bot.api.editMessageText(
+              args.chat_id as string,
+              Number(args.message_id),
+              expandTimes(args.text as string, editParseMode ? 'markdownv2' : 'text'),
+              {
+                ...(editParseMode ? { parse_mode: editParseMode } : {}),
+                ...(args.link_preview === false ? { link_preview_options: { is_disabled: true } } : {}),
+              },
+            )
         const id = typeof edited === 'object' ? edited.message_id : args.message_id
         return { content: [{ type: 'text', text: `edited (id: ${id})` }] }
       }
@@ -1130,7 +1125,7 @@ bot.command('help', async ctx => {
   }
   const text = helpText()
   try {
-    await sendRich(String(ctx.chat!.id), text)
+    await sendRich(String(ctx.chat!.id), richMarkdown(text))
   } catch {
     await ctx.reply(text.replace(/^#+ /gm, '').replace(/\*\*|`/g, '')).catch(() => {})
   }
@@ -1339,12 +1334,7 @@ if (channelMode.poll) {
   // Stored in <state>/language so the router, the hooks and the helper
   // follow it too; TELEGRAM_LANG overrides it.
   bot.command('language', async ctx => {
-    const gated = dmCommandGate(ctx)
-    if (!gated) return
-    if (!gated.access.allowFrom.includes(gated.senderId)) {
-      await ctx.reply(t('notPaired'))
-      return
-    }
+    if (!(await pairedCommand(ctx))) return
     await ctx.reply(t('languageChoose'), { reply_markup: languageKeyboard() })
   })
   bot.callbackQuery(/^lang:/, async ctx => {
@@ -1370,12 +1360,7 @@ if (channelMode.poll) {
 
   // /doctor: health check of the channel (core/doctor.ts).
   bot.command('doctor', async ctx => {
-    const gated = dmCommandGate(ctx)
-    if (!gated) return
-    if (!gated.access.allowFrom.includes(gated.senderId)) {
-      await ctx.reply(t('notPaired'))
-      return
-    }
+    if (!(await pairedCommand(ctx))) return
     let claudeVersion: string | undefined
     try {
       claudeVersion = JSON.parse(readFileSync(join(CLAUDE_DIR, 'sessions', `${channelMode.claudePid}.json`), 'utf8')).version
@@ -1385,12 +1370,7 @@ if (channelMode.poll) {
     await sayRich(chatOf(ctx), doctorReport({ botUsername, pluginVersion: pluginVersion(), claudeVersion }, t))
   })
   bot.command('session', async ctx => {
-    const gated = dmCommandGate(ctx)
-    if (!gated) return
-    if (!gated.access.allowFrom.includes(gated.senderId)) {
-      await ctx.reply(t('notPaired'))
-      return
-    }
+    if (!(await pairedCommand(ctx))) return
     await sayRich(chatOf(ctx), sessionReport())
   })
 }
@@ -1398,12 +1378,7 @@ if (channelMode.poll) {
 if (COMMAND_HELPER && channelMode.poll) {
   for (const { command } of HELPER_COMMANDS) {
     bot.command(command, async ctx => {
-      const gated = dmCommandGate(ctx)
-      if (!gated) return
-      if (!gated.access.allowFrom.includes(gated.senderId)) {
-        await ctx.reply(t('notPaired'))
-        return
-      }
+      if (!(await pairedCommand(ctx))) return
       const arg = String(ctx.match ?? '').trim()
       if (arg && !HELPER_ARG.test(arg)) {
         await ctx.reply(t('helperBadArg', { command }))

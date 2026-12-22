@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { SPACER } from '../lib/format'
 import { Channel, FakeTelegram } from './harness'
 
 const OWNER = 1111
@@ -420,7 +421,30 @@ describe('tools', () => {
     await boot(allowlist)
     await ch.tool('reply', { chat_id: String(OWNER), text: '**PRs**\n- #1 merged\n# Real heading', format: 'rich' })
     const call = await tg.waitFor(c => c.method === 'sendRichMessage' && /PRs/.test(textOf(c)), 'rich reply')
-    expect(textOf(call)).toBe('**PRs**\n- \\#1 merged\n# Real heading')
+    expect(textOf(call)).toBe('**PRs**\n\n- \\#1 merged\n# Real heading')
+  })
+
+  test('rich replies and edits get room between list items and sections', async () => {
+    await boot(allowlist)
+    const cramped = 'Fine.\n\n**Status**\n- a\n- b\n\nGo on?'
+    const roomy = `Fine.\n\n${SPACER}\n\n**Status**\n\n- a\n\n- b\n\n${SPACER}\n\nGo on?`
+    await ch.tool('reply', { chat_id: String(OWNER), text: cramped, format: 'rich' })
+    const sent = await tg.waitFor(c => c.method === 'sendRichMessage' && /Status/.test(textOf(c)), 'rich reply')
+    expect(textOf(sent)).toBe(roomy)
+    await ch.tool('edit_message', { chat_id: String(OWNER), message_id: '5', text: cramped, format: 'rich' })
+    const edited = await tg.waitFor(c => c.method === 'editMessageText' && /Status/.test(textOf(c)), 'rich edit')
+    expect(textOf(edited)).toBe(roomy)
+    // Other formats go out as written.
+    await ch.tool('reply', { chat_id: String(OWNER), text: '- a\n- b' })
+    const plain = await tg.waitFor(c => c.method === 'sendMessage' && /- b/.test(c.body.text ?? ''), 'plain reply')
+    expect(plain.body.text).toBe('- a\n- b')
+  })
+
+  test('TELEGRAM_REPLY_SPACING=off sends rich replies as written', async () => {
+    await boot(allowlist, { TELEGRAM_REPLY_SPACING: 'off' })
+    await ch.tool('reply', { chat_id: String(OWNER), text: '**Status**\n- a\n- b', format: 'rich' })
+    const call = await tg.waitFor(c => c.method === 'sendRichMessage' && /Status/.test(textOf(c)), 'rich reply')
+    expect(textOf(call)).toBe('**Status**\n- a\n- b')
   })
 
   test('a rich reply turns a wide table into a list and keeps a narrow one', async () => {

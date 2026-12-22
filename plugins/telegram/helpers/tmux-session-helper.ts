@@ -22,14 +22,12 @@
  */
 import { spawn, execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync, openSync, closeSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { apiRoot, CLAUDE_DIR, STATE_DIR } from '../lib/env.ts'
 import { expandTimes, plainMarkdown } from '../lib/format.ts'
 import { translator } from '../lib/i18n.ts'
 import { formatUsage, parseUsagePanel } from '../lib/usage.ts'
 
-const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude')
-const STATE_DIR = process.env.TELEGRAM_STATE_DIR ?? join(CLAUDE_DIR, 'channels', 'telegram')
 const LOG = join(STATE_DIR, 'session-helper.log')
 const t = translator(STATE_DIR)
 const LOCK = join(STATE_DIR, `session-helper-${process.env.TELEGRAM_HELPER_CLAUDE_PID ?? 'x'}.lock`)
@@ -49,7 +47,7 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'auto']
 const SAFE_ARG = /^[A-Za-z0-9._:-]{1,40}$/
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
-const API_ROOT = (process.env.TELEGRAM_API_ROOT || 'https://api.telegram.org').replace(/\/+$/, '')
+const API_ROOT = apiRoot()
 
 function log(msg: string): void {
   try {

@@ -66,24 +66,34 @@ export function expandTimes(text: string, mode: 'text' | 'markdownv2' | 'rich'):
 }
 
 /**
+ * Follows fenced code blocks through a text, line by line. Call it with each
+ * line: true for a line that is part of a fence (its marks included).
+ * `open()` says whether a fence is still open after the last line.
+ */
+export function fenceTracker(): { (line: string): boolean; open(): boolean } {
+  let fence: string | undefined
+  const track = (line: string) => {
+    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1]?.[0]
+    if (!mark) return fence !== undefined
+    if (!fence) fence = mark
+    else if (mark === fence) fence = undefined
+    return true
+  }
+  return Object.assign(track, { open: () => fence !== undefined })
+}
+
+/**
  * Telegram's rich Markdown makes a heading of `#` followed directly by text
  * ("#1 merged") at the start of a line, list item or quote, unlike GitHub,
  * which needs a space after it. Escape that `#` so it stays text. Real
  * headings ("# Title") and fenced code blocks are left alone.
  */
 export function escapeTightHashes(md: string): string {
-  let fence: string | undefined
+  const inFence = fenceTracker()
   return md
     .split('\n')
     .map(line => {
-      const f = /^\s*(`{3,}|~{3,})/.exec(line)
-      if (f) {
-        const ch = f[1]![0]!
-        if (!fence) fence = ch
-        else if (ch === fence) fence = undefined
-        return line
-      }
-      if (fence) return line
+      if (inFence(line)) return line
       return line.replace(/^(\s*(?:(?:[-*+]|\d+[.)])\s+|>\s?)*)(#+)(?=[^\s#\\])/, '$1\\$2')
     })
     .join('\n')
@@ -122,17 +132,11 @@ export function narrowTables(md: string, maxWidth: number): string {
   if (maxWidth <= 0 || !md.includes('|')) return md
   const lines = md.split('\n')
   const out: string[] = []
-  let fence: string | undefined
+  const inFence = fenceTracker()
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
-    const f = /^\s*(`{3,}|~{3,})/.exec(line)
-    if (f) {
-      const ch = f[1]![0]!
-      if (!fence) fence = ch
-      else if (ch === fence) fence = undefined
-    }
     const next = lines[i + 1]
-    if (fence || f || !/^ {0,3}\S/.test(line) || !line.includes('|') || next === undefined || !TABLE_DELIM.test(next)) {
+    if (inFence(line) || !/^ {0,3}\S/.test(line) || !line.includes('|') || next === undefined || !TABLE_DELIM.test(next)) {
       out.push(line)
       continue
     }
@@ -297,7 +301,7 @@ export function mdSpaced(items: string[]): string {
 }
 
 /** U+2800 BRAILLE PATTERN BLANK: shows as nothing but is not whitespace. */
-const SPACER = '\u2800'
+export const SPACER = '\u2800'
 
 /**
  * A bulleted list. Spaced by default (a blank line between items, which

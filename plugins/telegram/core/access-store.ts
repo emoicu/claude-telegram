@@ -222,6 +222,15 @@ export function dmCommandGate(ctx: Context): { access: Access; senderId: string 
   return { access, senderId }
 }
 
+/** For commands only a paired user may run: anyone else who gets an answer at all is told to pair first. */
+export async function pairedCommand(ctx: Context): Promise<boolean> {
+  const gated = dmCommandGate(ctx)
+  if (!gated) return false
+  if (gated.access.allowFrom.includes(gated.senderId)) return true
+  await ctx.reply(t('notPaired'))
+  return false
+}
+
 /**
  * Who may press the bot's own buttons (Stop, quick replies) in this chat: in
  * a private chat a user in allowFrom; in an allowlisted group whoever may
